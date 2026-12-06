@@ -24,6 +24,7 @@ import {
   isRejectionBlockingEnabled,
 } from "../services/rejectionSignalService";
 import { RETIRED_SOURCES } from "../constants/retiredSources";
+import { DEFAULT_MIN_SCORE } from "../constants/matching";
 
 // @desc    Get the count of available job listings
 // @route   GET /api/jobs/available-count
@@ -229,7 +230,7 @@ export const matchJobOnDemand = asyncHandler(async (req: Request, res: Response)
     companyHistory,
     rejectionBlocks ? buildMatcherSignals(rejectionBlocks.contextSignals) : undefined
   );
-  const minScore = user.preferences?.minScore ?? 30;
+  const minScore = user.preferences?.minScore ?? DEFAULT_MIN_SCORE;
   const nudged = applyCompanyHistoryNudge(baseMatchResult.matchScore, minScore, companyHistory);
   const enforcement = rejectionBlocks
     ? applyRejectionEnforcement({

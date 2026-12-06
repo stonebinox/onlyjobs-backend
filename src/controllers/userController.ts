@@ -30,6 +30,7 @@ import JobListing, { IJobListing } from "../models/JobListing";
 import { hasMeaningfulResume } from "../utils/resumePredicate";
 import { enqueueCompleteRegistration, regEventId, sanitizeMetaClick } from "../utils/metaEvents";
 import { resetNoResumeReminderState } from "../utils/resumeState";
+import { DEFAULT_MIN_SCORE } from "../constants/matching";
 import {
   sendEmailChangeVerificationEmail,
   sendInitialVerificationEmail,
@@ -1432,7 +1433,7 @@ export const factoryResetUserAccount = asyncHandler(
       remoteOnly: false,
       minSalary: 0,
       industries: [],
-      minScore: 30,
+      minScore: DEFAULT_MIN_SCORE,
       matchingEnabled: true,
     };
     user.skippedJobs = [];

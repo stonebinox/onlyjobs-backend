@@ -554,7 +554,7 @@ describe('on-demand enforcement verdict', () => {
 
     expect(res.status).toBeLessThan(300);
     const m = await MatchRecord.findOne({ userId, jobId: job._id });
-    expect(m!.matchScore).toBeLessThan(30);
+    expect(m!.matchScore).toBeLessThan(60);
     expect(m!.verdict).toBe('Weak match');
   });
 });

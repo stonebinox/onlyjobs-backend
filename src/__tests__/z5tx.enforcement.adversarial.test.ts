@@ -324,7 +324,7 @@ describe('R14 on-demand match enforcement', () => {
     expect((await User.findById(user._id))!.walletBalance).toBeLessThan(5);
   });
 
-  it('flag on: blocked company still scored (2xx), capped below default minScore 30, reasoning mentions company, wallet debited same as control', async () => {
+  it('flag on: blocked company still scored (2xx), capped below default minScore 60, reasoning mentions company, wallet debited same as control', async () => {
     const ctl = await mkUser();
     const cj = await mkJob('Tether');
     expect((await match(ctl.token, cj._id)).status).toBeLessThan(300);
@@ -340,7 +340,7 @@ describe('R14 on-demand match enforcement', () => {
     expect(res.status).toBeLessThan(300);
     const m = await MatchRecord.findOne({ userId: user._id, jobId: job._id });
     expect(m).toBeTruthy();
-    expect(m!.matchScore).toBeLessThan(30);
+    expect(m!.matchScore).toBeLessThan(60);
     expect(m!.reasoning.toLowerCase()).toContain('camunda');
     const debit = 5 - (await User.findById(user._id))!.walletBalance;
     expect(debit).toBeCloseTo(ctlDebit, 6);
@@ -394,7 +394,7 @@ describe('R14 on-demand match enforcement', () => {
     await User.updateOne({ _id: user._id }, { $unset: { lastManualMatchAt: 1 } });
     const be = await mkJob('Camunda', 'Senior Backend Engineer II');
     await match(token, be._id);
-    expect((await MatchRecord.findOne({ userId: user._id, jobId: be._id }))!.matchScore).toBeLessThan(30);
+    expect((await MatchRecord.findOne({ userId: user._id, jobId: be._id }))!.matchScore).toBeLessThan(60);
   });
 
   it('matcher violatedSignalIds (sent ids only) caps; unsent ids are ignored; ids are actually sent to the model', async () => {
@@ -405,7 +405,7 @@ describe('R14 on-demand match enforcement', () => {
     matcherReply = () => ({ matchScore: 85, verdict: 'Strong', reasoning: 'ok', violatedSignalIds: [String(ctx._id)] });
     expect((await match(token, job._id)).status).toBeLessThan(300);
     expect(JSON.stringify(mockCreate.mock.calls[0][0])).toContain(String(ctx._id));
-    expect((await MatchRecord.findOne({ userId: user._id, jobId: job._id }))!.matchScore).toBeLessThan(30);
+    expect((await MatchRecord.findOne({ userId: user._id, jobId: job._id }))!.matchScore).toBeLessThan(60);
 
     // bogus id never sent => no cap
     await User.updateOne({ _id: user._id }, { $unset: { lastManualMatchAt: 1 } });

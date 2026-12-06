@@ -174,7 +174,7 @@ describe('S5 eligibility', () => {
     ['applied true AND clicked', { applied: true, clicked: true }],
     ['skipped only', { skipped: true }],
     ['job deleted', { deleteJob: true }],
-    ['below default minScore (29 vs 30)', { score: 29 }],
+    ['below default minScore (59 vs 60)', { score: 59 }],
     ['score 0', { score: 0 }],
   ];
   it.each(invisible)('only match is %s -> no claim (no_visible_match)', async (_n, o) => {
@@ -191,7 +191,7 @@ describe('S5 eligibility', () => {
   const visible: Array<[string, RecOpts]> = [
     ['fresh', {}],
     ['15d - 60s old (just inside window)', { ageMs: 15 * DAY - 60_000 }],
-    ['score exactly 30 (default minScore)', { score: 30 }],
+    ['score exactly 60 (default minScore)', { score: 60 }],
     ['applied field absent (not null, not set)', { applied: 'unset' }],
     ['applied null', { applied: null }],
   ];
@@ -212,7 +212,7 @@ describe('S5 eligibility', () => {
     await mkMatch(user._id, { applied: false });
     await mkMatch(user._id, { score: 5 });
     await mkMatch(user._id, { deleteJob: true });
-    await mkMatch(user._id, { score: 55 });
+    await mkMatch(user._id, { score: 65 });
     const res = await activate(token);
     expect(res.body.activated).toBe(true);
   });
@@ -250,14 +250,14 @@ describe('S5 eligibility', () => {
       expect(res.body.activated).toBe(true);
     });
 
-    it('minScore unset (field removed): default 30 applies at the boundary (29 no, 30 yes)', async () => {
+    it('minScore unset (field removed): default 60 applies at the boundary (59 no, 60 yes)', async () => {
       const a = await mkUser();
       await User.collection.updateOne({ _id: a.user._id }, { $unset: { 'preferences.minScore': '' } });
-      await mkMatch(a.user._id, { score: 29 });
+      await mkMatch(a.user._id, { score: 59 });
       expect((await activate(a.token)).body.reason).toBe('no_visible_match');
       const b = await mkUser();
       await User.collection.updateOne({ _id: b.user._id }, { $unset: { 'preferences.minScore': '' } });
-      await mkMatch(b.user._id, { score: 30 });
+      await mkMatch(b.user._id, { score: 60 });
       expect((await activate(b.token)).body.activated).toBe(true);
     });
   });
@@ -270,9 +270,9 @@ describe('S5 eligibility', () => {
       expect(await hasVisibleBriefMatch(user._id, 0)).toBe(true);
       expect(await hasVisibleBriefMatch(user._id, 5)).toBe(true);
       expect(await hasVisibleBriefMatch(user._id, 6)).toBe(false);
-      expect(await hasVisibleBriefMatch(user._id, undefined)).toBe(false); // default 30, score 5
+      expect(await hasVisibleBriefMatch(user._id, undefined)).toBe(false); // default 60, score 5
       expect(await hasVisibleBriefMatch(user._id, null)).toBe(false);
-      await mkMatch(user._id, { score: 30 });
+      await mkMatch(user._id, { score: 60 });
       expect(await hasVisibleBriefMatch(user._id, undefined)).toBe(true);
       expect(await hasVisibleBriefMatch(user._id, null)).toBe(true);
       expect(await hasVisibleBriefMatch(String(user._id), 30)).toBe(true); // string id accepted

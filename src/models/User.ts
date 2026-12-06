@@ -1,5 +1,6 @@
 import mongoose, { Document, Schema } from "mongoose";
 import { AnsweredQuestion } from "../types/AnsweredQuestion";
+import { DEFAULT_MIN_SCORE } from "../constants/matching";
 
 export interface LearnedPreferences {
   insights: string; // AI-generated summary for matching prompt
@@ -123,7 +124,7 @@ const UserSchema: Schema = new Schema(
       remoteOnly: { type: Boolean, default: false },
       minSalary: { type: Number, default: 0 },
       industries: [String],
-      minScore: { type: Number, default: 30 },
+      minScore: { type: Number, default: DEFAULT_MIN_SCORE },
       matchingEnabled: { type: Boolean, default: true },
     },
     learnedPreferences: {

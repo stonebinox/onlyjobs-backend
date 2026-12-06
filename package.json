@@ -10,7 +10,8 @@
     "test": "jest --forceExit --detectOpenHandles",
     "lint": "eslint src --ext .ts",
     "lint:fix": "eslint src --ext .ts --fix",
-    "backfill:rejection-signals": "ts-node src/scripts/backfillRejectionSignals.ts"
+    "backfill:rejection-signals": "ts-node src/scripts/backfillRejectionSignals.ts",
+    "migrate:default-min-score": "ts-node src/scripts/migrateDefaultMinScore.ts"
   },
   "keywords": [],
   "author": "",
