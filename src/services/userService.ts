@@ -12,6 +12,7 @@ import { getAnswersInstructions } from "../utils/getAnswersInstructions";
 import { questions } from "../utils/questions";
 import { Question } from "../types/Question";
 import { getAnswerComposerInstructions } from "../utils/getAnswerComposerInstructions";
+import { detectUnseenContent } from "../utils/detectUnseenContent";
 import { IJobListing } from "../models/JobListing";
 import { IMatchRecord } from "../models/MatchRecord";
 import { hasMeaningfulResume } from "../utils/resumePredicate";
@@ -354,7 +355,8 @@ export const getAnswerForQuestion = async (
   question: string,
   jobResult?: IJobListing | null,
   matchRecord?: IMatchRecord | null,
-  customInstructions?: string
+  customInstructions?: string,
+  unseenContentNotes?: string
 ) => {
   const answeredQuestions = await getUserQnA(user);
   const partialUserData = user.toObject();
@@ -379,7 +381,9 @@ export const getAnswerForQuestion = async (
   // Build matchQnAHistory from the trusted matchRecord object passed in
   let matchQnAHistory: Array<{ question: string; answer: string }> = [];
   if (matchRecord && matchRecord.qna && matchRecord.qna.length > 0) {
-    const sortedQnA = [...matchRecord.qna]
+    // Answers to questions about content we never saw may be invented
+    const sortedQnA = matchRecord.qna
+      .filter((qa) => !detectUnseenContent(qa.question))
       .sort((a, b) => {
         const dateA = a.createdAt || new Date(0);
         const dateB = b.createdAt || new Date(0);
@@ -405,7 +409,8 @@ export const getAnswerForQuestion = async (
             partialUserData,
             jobResult,
             matchQnAHistory,
-            customInstructions
+            customInstructions,
+            unseenContentNotes
           ),
         },
         {

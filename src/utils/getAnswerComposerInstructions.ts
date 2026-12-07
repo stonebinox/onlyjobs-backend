@@ -8,7 +8,8 @@ export const getAnswerComposerInstructions = (
   userData: Partial<IUser>,
   jobDetails?: IJobListing | null,
   matchQnAHistory?: Array<{ question: string; answer: string }>,
-  customInstructions?: string
+  customInstructions?: string,
+  unseenContentNotes?: string
 ) => `
 You are helping a job applicant answer a job application question. Your primary goal is to produce an answer that reads unmistakably like it was written by a human — NOT by AI. This matters because ATS systems and AI-detection tools will flag AI-generated text and disqualify the applicant.
 
@@ -23,6 +24,7 @@ BANNED vocabulary — never use these words: delve, navigate (in a metaphorical 
 NO symmetric parallelism or perfectly balanced clauses — this is a well-known AI tell.
 Do NOT restate the question before answering it.
 Do NOT add a closing summary line.
+You cannot browse, and you cannot open links, attachments, images, audio or videos. If the question text itself depends on content that is not included in this prompt and not covered by the applicant's notes about it, reply with exactly UNSEEN_CONTENT and nothing else. URLs that appear in the job details or applicant data are ordinary context and never trigger this rule.
 
 ## Style guidance
 
@@ -41,6 +43,12 @@ The applicant has provided these instructions to steer the content of this speci
 ${customInstructions}
 
 You MUST follow these instructions for the content of your answer. However, the hard rules above (no em dashes, no bullet points, no banned vocabulary, etc.) still apply and cannot be overridden by these instructions.
+` : ""}
+${unseenContentNotes ? `## Applicant's notes on content you have not seen
+
+The question refers to content (such as a link, file or video) that you have NOT seen. The applicant's notes below are the ONLY source of information about it. Do not describe or infer anything about that content beyond what the notes say.
+
+${unseenContentNotes}
 ` : ""}
 ${
   jobDetails

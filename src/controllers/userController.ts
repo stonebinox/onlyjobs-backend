@@ -28,6 +28,7 @@ import { deleteSignalsForUser } from "../services/rejectionSignalService";
 import MatchRecord from "../models/MatchRecord";
 import JobListing, { IJobListing } from "../models/JobListing";
 import { hasMeaningfulResume } from "../utils/resumePredicate";
+import { detectUnseenContent, isUnseenContentReply } from "../utils/detectUnseenContent";
 import { enqueueCompleteRegistration, regEventId, sanitizeMetaClick } from "../utils/metaEvents";
 import { resetNoResumeReminderState } from "../utils/resumeState";
 import { DEFAULT_MIN_SCORE } from "../constants/matching";
@@ -618,6 +619,7 @@ export const createAnswer = asyncHandler(
       jobResultId,
       customInstructions: rawCustomInstructions,
       regenerate,
+      unseenContentNotes: rawUnseenContentNotes,
     } = req.body;
 
     if (!question || question.trim() === "") {
@@ -660,13 +662,39 @@ export const createAnswer = asyncHandler(
       }
     }
 
+    const unseenContentNotes =
+      typeof rawUnseenContentNotes === "string"
+        ? rawUnseenContentNotes.trim().slice(0, 1000) || undefined
+        : undefined;
+
+    const unseen = detectUnseenContent(question);
+    const respondUnseenContent = () => {
+      const { kind, reference } = unseen ?? {
+        kind: "link",
+        reference: "the content it mentions",
+      };
+      res.status(200).json({
+        success: false,
+        code: "UNSEEN_CONTENT",
+        kind,
+        reference,
+        message: `This question asks you to look at ${reference}, and I can't open links, files or videos. Open it yourself, then add your take and I'll help turn it into an answer.`,
+      });
+    };
+
+    if (unseen && !unseenContentNotes) {
+      respondUnseenContent();
+      return;
+    }
+
     try {
       const answer = await getAnswerForQuestion(
         user,
         question,
         jobDetails,
         matchRecord ?? undefined,
-        sanitizedCustomInstructions
+        sanitizedCustomInstructions,
+        unseenContentNotes
       );
 
       if (!answer) {
@@ -674,6 +702,11 @@ export const createAnswer = asyncHandler(
           success: false,
           message: "Invalid answer",
         });
+        return;
+      }
+
+      if (isUnseenContentReply(answer)) {
+        respondUnseenContent();
         return;
       }
 
@@ -784,6 +817,7 @@ export const getMatchQnAHistory = asyncHandler(
           answer: qa.answer,
           createdAt: qa.createdAt || matchRecord.createdAt,
           updatedAt: qa.createdAt || matchRecord.updatedAt,
+          unseenContent: detectUnseenContent(qa.question) !== null,
         }));
 
       res.status(200).json({

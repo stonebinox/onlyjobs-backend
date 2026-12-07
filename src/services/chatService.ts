@@ -14,6 +14,7 @@ import JobListing from "../models/JobListing";
 import User from "../models/User";
 import FieldProfile from "../models/FieldProfile";
 import { questions } from "../utils/questions";
+import { detectUnseenContent } from "../utils/detectUnseenContent";
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   const timeout = new Promise<never>((_, reject) =>
@@ -408,7 +409,8 @@ function buildJobMatchContext(
     lines.push("Status: Not yet applied or skipped");
   }
 
-  const qna = (match.qna ?? []).slice().sort((a, b) => {
+  // Answers to questions about content we never saw may be invented
+  const qna = (match.qna ?? []).filter((item) => !detectUnseenContent(item.question)).sort((a, b) => {
     const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
     const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
     return bTime - aTime;
