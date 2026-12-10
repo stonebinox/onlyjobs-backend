@@ -13,6 +13,7 @@ jest.mock('../services/emailService', () => ({
   sendMatchingEnabledEmail: jest.fn().mockResolvedValue(true),
   sendMatchingDisabledEmail: jest.fn().mockResolvedValue(true),
   sendAdminUserVerifiedEmail: jest.fn().mockResolvedValue(true),
+  sendAdminCvUploadFailureEmail: jest.fn().mockResolvedValue(true),
 }));
 // Real HMAC verification is kept; only the outbound Razorpay API calls are stubbed.
 jest.mock('../services/razorpayService', () => {

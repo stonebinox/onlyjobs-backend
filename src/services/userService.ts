@@ -1,4 +1,4 @@
-import OpenAI from "openai";
+import OpenAI, { APIConnectionError } from "openai";
 import fs, { ReadStream } from "fs";
 import path from "path";
 import pdfParse from "pdf-parse";
@@ -23,10 +23,12 @@ function getOpenAI(): OpenAI {
   return _openai;
 }
 
+// CV parsing deliberately does not use GPT_MODEL: it has a user waiting on the
+// upload, so its model and timeout are tuned separately (CV_PARSER_*).
 let _cvOpenai: OpenAI | null = null;
 function getCvOpenAI(): OpenAI {
   if (!_cvOpenai) {
-    _cvOpenai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 20_000, maxRetries: 0 });
+    _cvOpenai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, maxRetries: 0 });
   }
   return _cvOpenai;
 }
@@ -52,13 +54,19 @@ export const MIN_RESUME_TEXT_CHARS = 200;
 export type CvParseErrorCode = "unreadable" | "invalid_output" | "transient" | "unsupported_type";
 
 export class CvParseError extends Error {
-  constructor(public code: CvParseErrorCode) {
+  constructor(public code: CvParseErrorCode, public cause?: unknown) {
     super(`CV parse failed: ${code}`);
     this.name = "CvParseError";
   }
 }
 
 const CV_RETRY_BACKOFF_MS = 500;
+const CV_PARSER_DEFAULT_TIMEOUT_MS = 40_000;
+
+const cvParserTimeoutMs = (): number => {
+  const value = Number(process.env.CV_PARSER_TIMEOUT_MS);
+  return Number.isInteger(value) && value > 0 ? value : CV_PARSER_DEFAULT_TIMEOUT_MS;
+};
 
 const sniffFileKind = (data: Buffer): "pdf" | "docx" | null => {
   if (data.subarray(0, 4).toString("latin1") === "%PDF") return "pdf";
@@ -72,7 +80,9 @@ const extractCvText = async (filePath: string): Promise<string> => {
     const kind = sniffFileKind(fileData);
     if (kind === null) throw new CvParseError("unsupported_type");
     if (kind === "pdf") {
-      const parsed = await pdfParse(fileData);
+      // Given a Node Buffer, pdf-parse's old pdf.js intermittently rejects small files with
+      // "bad XRef entry" (pooled or not), so pass a plain Uint8Array copy instead.
+      const parsed = await pdfParse(new Uint8Array(fileData) as Buffer);
       return parsed.text ?? "";
     }
     if (kind === "docx") {
@@ -83,7 +93,7 @@ const extractCvText = async (filePath: string): Promise<string> => {
   } catch (e) {
     if (e instanceof CvParseError) throw e;
     console.error("Error extracting CV text:", e);
-    throw new CvParseError("unreadable");
+    throw new CvParseError("unreadable", e);
   }
 };
 
@@ -93,6 +103,14 @@ const isTransientOpenAIError = (e: unknown): boolean => {
   const err = (e ?? {}) as OpenAIErrorLike;
   if (typeof err.status === "number") {
     return err.status === 429 || err.status >= 500;
+  }
+  // Real SDK connection/timeout errors have name "Error" and no code
+  if (typeof APIConnectionError === "function" && e instanceof APIConnectionError) {
+    return true;
+  }
+  const ctorName = (e as object | null | undefined)?.constructor?.name;
+  if (ctorName === "APIConnectionError" || ctorName === "APIConnectionTimeoutError") {
+    return true;
   }
   const name = typeof err.name === "string" ? err.name : "";
   const code = typeof err.code === "string" ? err.code : "";
@@ -104,17 +122,25 @@ const isTransientOpenAIError = (e: unknown): boolean => {
 };
 
 const callCvParserModel = async (text: string) => {
+  const model = process.env.CV_PARSER_MODEL || "gpt-5-mini";
+  // Other reasoning models (o-series, gpt-5.1+) reject "minimal" with a 400
+  const supportsMinimalEffort = /^gpt-5(-mini|-nano)?(-\d{4}-\d{2}-\d{2})?$/.test(model);
   const attempt = () =>
-    getCvOpenAI().chat.completions.create({
-      model: process.env.GPT_MODEL || "gpt-4o-mini",
-      messages: [
-        { role: "system", content: cvParserInstructions },
-        {
-          role: "user",
-          content: `Here's my resume:\n\n${text}\n\nPlease parse it into the expected JSON structure.`,
-        },
-      ],
-    });
+    getCvOpenAI().chat.completions.create(
+      {
+        model,
+        ...(supportsMinimalEffort ? { reasoning_effort: "minimal" as const } : {}),
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: cvParserInstructions },
+          {
+            role: "user",
+            content: `Here's my resume:\n\n${text}\n\nPlease parse it into the expected JSON structure.`,
+          },
+        ],
+      },
+      { timeout: cvParserTimeoutMs() }
+    );
 
   try {
     return await attempt();
@@ -127,7 +153,7 @@ const callCvParserModel = async (text: string) => {
     } catch (second) {
       if (!isTransientOpenAIError(second)) throw second;
       console.error("OpenAI error persisted after retry:", second);
-      throw new CvParseError("transient");
+      throw new CvParseError("transient", second);
     }
   }
 };

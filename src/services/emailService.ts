@@ -418,6 +418,75 @@ export const sendAdminUserVerifiedEmail = async (
   }
 };
 
+const escapeHtml = (value: string): string =>
+  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+export interface CvUploadFailureDetails {
+  userId: string;
+  userEmail: string;
+  outcome: "transient" | "server_error" | "invalid_output";
+  fileType: string;
+  errorClass: string;
+  errorMessage: string;
+}
+
+export const sendAdminCvUploadFailureEmail = async (
+  details: CvUploadFailureDetails
+): Promise<boolean> => {
+  if (!ensureConfigured()) {
+    console.error(`[EMAIL] Skipping admin CV upload alert - Resend not configured`);
+    return false;
+  }
+
+  const rows = [
+    ["User ID", details.userId],
+    ["Email", details.userEmail],
+    ["Outcome", details.outcome],
+    ["File type", details.fileType],
+    ["Error class", details.errorClass],
+    ["Error message", details.errorMessage.slice(0, 500)],
+    ["Time", new Date().toISOString()],
+  ]
+    .map(([label, value]) => `<p><strong>${label}:</strong> ${escapeHtml(value)}</p>`)
+    .join("");
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; color: #1f2937;">
+      <h2 style="color:#111827;">CV Upload Failed</h2>
+      ${rows}
+      <p style="margin-top:16px; color:#6b7280; font-size:14px;">This is an automated admin notification from OnlyJobs.</p>
+    </div>
+  `;
+
+  try {
+    if (!resendClient) {
+      throw new Error("Resend client not initialized");
+    }
+
+    const FROM_EMAIL = process.env.RESEND_FROM || "onlyjobs <onboarding@resend.dev>";
+
+    const result = await resendClient.emails.send({
+      from: FROM_EMAIL,
+      to: ADMIN_EMAIL,
+      subject: `[OnlyJobs] CV upload failed (${details.outcome}): ${details.userEmail}`,
+      html,
+    });
+
+    // Resend resolves with { error } on API failures instead of throwing
+    if (result.error) {
+      console.error(`[EMAIL] ✗ Failed to send admin CV upload alert:`, result.error.message);
+      return false;
+    }
+
+    console.log(`[EMAIL] ✓ Sent admin CV upload alert (ID: ${result.data?.id || "unknown"})`);
+    return true;
+  } catch (err: unknown) {
+    const errorMessage = err instanceof Error ? err.message : String(err);
+    console.error(`[EMAIL] ✗ Failed to send admin CV upload alert:`, errorMessage);
+    return false;
+  }
+};
+
 export const sendMatchSummaryEmail = async (
   user: IUser,
   matches: MatchSummaryItem[],

@@ -10,6 +10,7 @@ jest.mock('../services/emailService', () => ({
   sendMatchingEnabledEmail: jest.fn().mockResolvedValue(true),
   sendMatchingDisabledEmail: jest.fn().mockResolvedValue(true),
   sendAdminUserVerifiedEmail: jest.fn().mockResolvedValue(true),
+  sendAdminCvUploadFailureEmail: jest.fn().mockResolvedValue(true),
 }));
 
 // Control the parser without hitting OpenAI

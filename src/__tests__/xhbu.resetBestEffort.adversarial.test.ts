@@ -26,6 +26,7 @@ jest.mock('../services/emailService', () => ({
   sendInitialVerificationEmail: jest.fn().mockResolvedValue(true),
   sendEmailChangeVerificationEmail: jest.fn().mockResolvedValue(true),
   sendAdminUserVerifiedEmail: jest.fn().mockResolvedValue(undefined),
+  sendAdminCvUploadFailureEmail: jest.fn().mockResolvedValue(undefined),
   sendMatchingEnabledEmail: jest.fn().mockResolvedValue(undefined),
   sendMatchingDisabledEmail: jest.fn().mockResolvedValue(undefined),
   sendPasswordResetEmail: jest.fn().mockResolvedValue(undefined),

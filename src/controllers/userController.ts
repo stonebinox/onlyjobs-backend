@@ -39,6 +39,8 @@ import {
   sendMatchingDisabledEmail,
   sendAdminUserVerifiedEmail,
   sendPasswordResetEmail,
+  sendAdminCvUploadFailureEmail,
+  CvUploadFailureDetails,
 } from "../services/emailService";
 
 const saltRounds = 10;
@@ -294,6 +296,36 @@ export const getActiveUserCount = asyncHandler(
   }
 );
 
+const CV_ALERT_WINDOW_MS = 60 * 60 * 1000;
+// Best-effort limit of one owner alert per user per hour; resets on restart.
+// An entry is reserved while sending and dropped again if the send fails.
+const lastCvAlertAt = new Map<string, number>();
+
+// Fire-and-forget: must never affect the upload response or touch the user document
+const alertCvUploadFailure = (
+  details: Omit<CvUploadFailureDetails, "errorClass" | "errorMessage">,
+  error: unknown
+): void => {
+  const now = Date.now();
+  for (const [userId, sentAt] of lastCvAlertAt) {
+    if (now - sentAt >= CV_ALERT_WINDOW_MS) lastCvAlertAt.delete(userId);
+  }
+  if (lastCvAlertAt.has(details.userId)) return;
+  lastCvAlertAt.set(details.userId, now);
+
+  const send = async () => {
+    // OpenAI SDK errors have name "Error", so report the constructor name
+    const errorClass = (error as object | null | undefined)?.constructor?.name ?? typeof error;
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    const sent = await sendAdminCvUploadFailureEmail({ ...details, errorClass, errorMessage });
+    if (!sent) lastCvAlertAt.delete(details.userId);
+  };
+  void send().catch((e: unknown) => {
+    lastCvAlertAt.delete(details.userId);
+    console.error("[CV-UPLOAD] admin alert failed", e);
+  });
+};
+
 // @desc    Update user's CV - will be parsed by AI
 // @route   POST /api/users/cv
 // @access  Private
@@ -312,10 +344,17 @@ export const updateUserCV = asyncHandler(
     const fileType = fileExt || "unknown";
 
     const failParse = (
-      code: "unreadable" | "invalid_output" | "transient" | "unsupported_type"
+      code: "unreadable" | "invalid_output" | "transient" | "unsupported_type",
+      error?: unknown
     ) => {
       const retryable = code === "transient";
       captureCvUploadAttempt(userId, { outcome: code, reason: code, retryable, fileType });
+      if (code === "transient" || code === "invalid_output") {
+        alertCvUploadFailure(
+          { userId, userEmail: req.user!.email, outcome: code, fileType },
+          (error as { cause?: unknown } | undefined)?.cause ?? error
+        );
+      }
       if (code === "unsupported_type") {
         res.status(400).json({
           success: false,
@@ -366,7 +405,7 @@ export const updateUserCV = asyncHandler(
             code === "transient" ||
             code === "unsupported_type")
         ) {
-          failParse(code);
+          failParse(code, e);
           return;
         }
         throw e;
@@ -419,6 +458,10 @@ export const updateUserCV = asyncHandler(
     } catch (error) {
       console.error("Error saving CV:", error);
       captureCvUploadAttempt(userId, { outcome: "server_error", reason: "server_error", retryable: false, fileType });
+      alertCvUploadFailure(
+        { userId, userEmail: req.user!.email, outcome: "server_error", fileType },
+        error
+      );
       res.status(500);
       throw new Error("Error saving CV");
     } finally {

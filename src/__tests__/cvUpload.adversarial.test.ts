@@ -43,6 +43,7 @@ jest.mock('../services/emailService', () => ({
   sendMatchingEnabledEmail: jest.fn().mockResolvedValue(true),
   sendMatchingDisabledEmail: jest.fn().mockResolvedValue(true),
   sendAdminUserVerifiedEmail: jest.fn().mockResolvedValue(true),
+  sendAdminCvUploadFailureEmail: jest.fn().mockResolvedValue(true),
 }));
 
 // Mock all exports from userService; parseUserCV is controlled per-test.

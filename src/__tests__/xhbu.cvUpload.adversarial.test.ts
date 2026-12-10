@@ -12,6 +12,11 @@ jest.mock('../services/analyticsService', () => {
   const actual = jest.requireActual('../services/analyticsService');
   return { ...actual, captureCvUploadAttempt: (...a: any[]) => mockCapture(...a) };
 });
+// app.ts loads .env, so never let a failed upload here send a real owner alert
+jest.mock('../services/emailService', () => ({
+  ...jest.requireActual('../services/emailService'),
+  sendAdminCvUploadFailureEmail: jest.fn().mockResolvedValue(true),
+}));
 
 import request from 'supertest';
 import app from '../app';
