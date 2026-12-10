@@ -315,7 +315,7 @@ describe('OWN MATCH INJECTION — POST /api/chat (job-scoped)', () => {
       .send({ message: 'Tell me about this role', conversationId: createRes.body.conversationId });
     expect(sendRes.status).toBe(200);
 
-    expect(mockOpenAICreate).toHaveBeenCalledTimes(1);
+    expect(mockOpenAICreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
     const callArgs = mockOpenAICreate.mock.calls[0][0];
     const systemMsg = callArgs.messages.find((m: any) => m.role === 'system');
     expect(systemMsg).toBeDefined();
@@ -449,7 +449,7 @@ describe('GENERAL CHAT UNCHANGED — POST /api/chat (general conversation)', () 
       .send({ message: 'Hello', conversationId: (generalConv as any)._id.toString() });
 
     expect(res.status).toBe(200);
-    expect(mockOpenAICreate).toHaveBeenCalledTimes(1);
+    expect(mockOpenAICreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
 
     const callArgs = mockOpenAICreate.mock.calls[0][0];
     const systemMsg = callArgs.messages.find((m: any) => m.role === 'system');
@@ -511,7 +511,7 @@ describe('DELETED LISTING — send still works for owned match', () => {
 
     // Must not crash — listing gone, but match is still owned by the user
     expect(sendRes.status).toBe(200);
-    expect(mockOpenAICreate).toHaveBeenCalledTimes(1);
+    expect(mockOpenAICreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
   });
 
   it('system prompt includes match-level context even when the listing is deleted', async () => {
@@ -536,7 +536,7 @@ describe('DELETED LISTING — send still works for owned match', () => {
       .post('/api/chat')
       .send({ message: 'What can you tell me about this role?', conversationId: convId });
 
-    expect(mockOpenAICreate).toHaveBeenCalledTimes(1);
+    expect(mockOpenAICreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
     const callArgs = mockOpenAICreate.mock.calls[0][0];
     const systemMsg = callArgs.messages.find((m: any) => m.role === 'system');
     // The match-level context (score and/or reasoning) must still appear
@@ -876,7 +876,7 @@ describe('Q&A CAPPING — job context block stays within documented limits', () 
       .post('/api/chat')
       .send({ message: 'Summarise my Q&A', conversationId: createRes.body.conversationId });
 
-    expect(mockOpenAICreate).toHaveBeenCalledTimes(1);
+    expect(mockOpenAICreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
     const callArgs = mockOpenAICreate.mock.calls[0][0];
     const systemMsg = callArgs.messages.find((m: any) => m.role === 'system');
     const prompt: string = systemMsg.content;
@@ -954,7 +954,7 @@ describe('PROMPT-INJECTION DELIMITER BREAK-OUT — job block integrity', () => {
       .post('/api/chat')
       .send({ message: 'Tell me about this job', conversationId: createRes.body.conversationId });
 
-    expect(mockOpenAICreate).toHaveBeenCalledTimes(1);
+    expect(mockOpenAICreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
     const callArgs = mockOpenAICreate.mock.calls[0][0];
     const systemMsg = callArgs.messages.find((m: any) => m.role === 'system');
     const prompt: string = systemMsg.content;
@@ -995,7 +995,7 @@ describe('PROMPT-INJECTION DELIMITER BREAK-OUT — job block integrity', () => {
       .post('/api/chat')
       .send({ message: 'What are my answers?', conversationId: createRes.body.conversationId });
 
-    expect(mockOpenAICreate).toHaveBeenCalledTimes(1);
+    expect(mockOpenAICreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
     const callArgs = mockOpenAICreate.mock.calls[0][0];
     const systemMsg = callArgs.messages.find((m: any) => m.role === 'system');
     const prompt: string = systemMsg.content;
@@ -1036,7 +1036,7 @@ describe('PROMPT-INJECTION DELIMITER BREAK-OUT — job block integrity', () => {
       .post('/api/chat')
       .send({ message: 'What is the job about?', conversationId: createRes.body.conversationId });
 
-    expect(mockOpenAICreate).toHaveBeenCalledTimes(1);
+    expect(mockOpenAICreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
     const callArgs = mockOpenAICreate.mock.calls[0][0];
     const systemMsg = callArgs.messages.find((m: any) => m.role === 'system');
     const prompt: string = systemMsg.content;
@@ -1155,7 +1155,7 @@ describe('JOB BLOCK FIELD COVERAGE — all 78n scoped fields present in <job_mat
       .send({ message: 'Tell me about this job', conversationId: createRes.body.conversationId });
     expect(sendRes.status).toBe(200);
 
-    expect(mockOpenAICreate).toHaveBeenCalledTimes(1);
+    expect(mockOpenAICreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
     const callArgs = mockOpenAICreate.mock.calls[0][0];
     const systemMsg = callArgs.messages.find((m: any) => m.role === 'system');
     expect(systemMsg).toBeDefined();

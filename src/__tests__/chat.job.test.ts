@@ -207,7 +207,7 @@ describe('POST /api/chat — message on job conversation injects job context', (
       .send({ message: 'Am I a good fit for this role?', conversationId });
 
     expect(msgRes.status).toBe(200);
-    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockCreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
 
     const callArgs = mockCreate.mock.calls[0][0];
     const systemMsg = callArgs.messages.find((m: any) => m.role === 'system');
@@ -231,14 +231,10 @@ describe('POST /api/chat — message on job conversation injects job context', (
     expect(content).toContain('Strong Match');
     expect(content).toContain('Great TypeScript skills align well.');
 
-    // Job context must appear AFTER user_profile_data and BEFORE user_qna_data
+    // Job context must appear AFTER user_profile_data
     const profileIdx = content.indexOf('<user_profile_data>');
     const jobIdx = content.indexOf('<job_match_context>');
-    const qnaIdx = content.indexOf('<user_qna_data>');
-    // Profile before job context
     if (profileIdx !== -1) expect(profileIdx).toBeLessThan(jobIdx);
-    // Job context before Q&A (if Q&A present)
-    if (qnaIdx !== -1) expect(jobIdx).toBeLessThan(qnaIdx);
   });
 
   it('handles deleted job listing gracefully — still renders match context', async () => {
@@ -315,6 +311,7 @@ describe('POST /api/chat — ownership revalidation on every send', () => {
 
 describe('POST /api/chat — general chat unaffected', () => {
   it('general chat still works and does NOT include job_match_context', async () => {
+    await User.create({ _id: testUserId, email: `gen-${Date.now()}@example.com`, password: 'hashed', name: 'General User' });
     const res = await request(testApp)
       .post('/api/chat')
       .send({ message: 'Hello, help me with my profile' });
@@ -323,7 +320,7 @@ describe('POST /api/chat — general chat unaffected', () => {
     expect(res.body.reply).toBe('AI reply');
     expect(res.body.conversationId).toBeDefined();
 
-    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockCreate).toHaveBeenCalledTimes(2); // plain-text first reply: fallback lookup, then the answer completion
     const callArgs = mockCreate.mock.calls[0][0];
     const systemMsg = callArgs.messages.find((m: any) => m.role === 'system');
     expect(systemMsg.content).not.toContain('<job_match_context>');

@@ -23,6 +23,7 @@ import ChatConversation from '../models/ChatConversation';
 import ChatMemory from '../models/ChatMemory';
 import { processMessage } from '../services/chatService';
 import chatRoutes from '../routes/chatRoutes';
+import { queueHistoryLookup, historyPayload, historyToolMessage, systemPromptOf } from './chat.history.helpers';
 
 const MockOpenAI = OpenAI as unknown as jest.Mock;
 
@@ -162,23 +163,19 @@ describe('§2 ANTI-FABRICATION — grounding instructions in system message', ()
 });
 
 // ---------------------------------------------------------------------------
-// §3 KEY REGRESSION — full Q&A injection for general (non-job) conversations.
+// §3 KEY REGRESSION — every answered Q&A reaches the model regardless of keyword overlap.
 //
-//    Under the OLD keyword-retrieval the answer was only injected when the
-//    user's message shared tokens with the question text.  After the fix, ALL
-//    answered non-skipped Q&A is injected verbatim regardless of keyword match.
+//    onlyjobs-la0f: the system prompt no longer carries Q&A bodies at all (neither lexically retrieved nor
+//    "full" injection). Every turn is forced through load_user_history, whose result carries ALL answered,
+//    non-skipped Q&A with the question text. The assertions therefore read the TOOL PAYLOAD the model sees on
+//    its second completion, and also pin that the system prompt does not carry the bodies.
 //
-//    Test design: use the "preferred-ide" question
-//      ("What is your preferred IDE and why?")
-//    with a Fearn answer, and send a message about "small-team ownership" —
-//    the question tokens (preferred, ide, why) share ZERO overlap with the
-//    message tokens (draft, reply, application, prompt, small-team, ownership).
-//    Under old keyword retrieval this answer would be dropped; full injection
-//    must include it.
+//    Test design (unchanged): the "preferred-ide" question ("What is your preferred IDE and why?") holds a
+//    Fearn answer, and the message is about "small-team ownership" - ZERO content-bearing overlap.
 // ---------------------------------------------------------------------------
 
-describe('§3 KEY REGRESSION — full Q&A injection regardless of keyword overlap', () => {
-  it('[REGRESSION] Fearn answer injected even with zero keyword overlap (preferred-ide vs small-team ownership)', async () => {
+describe('§3 KEY REGRESSION — Q&A reaches the model via the lookup payload regardless of keyword overlap', () => {
+  it('[REGRESSION] Fearn answer is in the lookup payload even with zero keyword overlap (preferred-ide vs small-team ownership)', async () => {
     const DISTINCTIVE =
       'At Fearn I was the sole engineer alongside two non-technical co-founders, on a platform where users run bulk actions on thousands of records';
 
@@ -188,10 +185,6 @@ describe('§3 KEY REGRESSION — full Q&A injection regardless of keyword overla
       name: 'Fearn Engineer',
       resume: { skills: ['TypeScript'], summary: 'Solo engineer at early-stage startup' },
       qna: [
-        // Question: "What is your preferred IDE and why?"
-        // Tokens: preferred, ide, why
-        // Message tokens: draft, reply, application, prompt, small-team, ownership
-        // ZERO content-bearing overlap → old keyword retrieval drops this entry
         {
           questionId: 'preferred-ide',
           answer: DISTINCTIVE,
@@ -201,26 +194,30 @@ describe('§3 KEY REGRESSION — full Q&A injection regardless of keyword overla
       ],
     });
     testUserId = user._id as mongoose.Types.ObjectId;
+    queueHistoryLookup(mockCreate);
 
     await processMessage(
       testUserId.toString(),
       'Draft a reply for this application prompt about small-team ownership',
     );
 
-    expect(mockCreate).toHaveBeenCalledTimes(1);
-    const msgs = mockCreate.mock.calls[0][0].messages as any[];
-    const sys = msgs.find((m: any) => m.role === 'system');
-    expect(sys).toBeDefined();
-    const content: string = sys.content;
+    expect(mockCreate).toHaveBeenCalledTimes(2);
+    // First completion is forced to the lookup tool
+    expect(mockCreate.mock.calls[0][0].tool_choice).toEqual({ type: 'function', function: { name: 'load_user_history' } });
 
-    // Full injection must include the answer verbatim
-    expect(content).toContain(DISTINCTIVE);
-    // Must be inside the Q&A framing
-    expect(content).toContain('<user_qna_data>');
-    expect(content).toContain('</user_qna_data>');
+    // The answer is in what the model reads on its next completion - verbatim, with its question
+    const payload = historyPayload(mockCreate);
+    expect(payload.qna).toHaveLength(1);
+    expect(payload.qna[0].answer).toBe(DISTINCTIVE);
+    expect(payload.qna[0].question).toBe('What is your preferred IDE and why?');
+
+    // ...and the system prompt no longer carries Q&A bodies or a Q&A block
+    const content = systemPromptOf(mockCreate, 0);
+    expect(content).not.toContain(DISTINCTIVE);
+    expect(content).not.toContain('<user_qna_data>');
   });
 
-  it('multiple answers injected verbatim even when neither question overlaps with the message', async () => {
+  it('multiple answers are in the payload verbatim even when neither question overlaps with the message', async () => {
     const MARK_A = 'ADVERSARIAL_MARK_ALPHA_unique9182_career_started';
     const MARK_B = 'ADVERSARIAL_MARK_BETA_unique7463_workplace_culture';
 
@@ -230,26 +227,20 @@ describe('§3 KEY REGRESSION — full Q&A injection regardless of keyword overla
       name: 'Marker User',
       resume: { skills: ['Go'] },
       qna: [
-        // "How did you get started in your career?" — tokens: started, career — no overlap with IDE message
         { questionId: 'how-you-started', answer: MARK_A, mode: 'text', skipped: false },
-        // "What do you value most in a workplace culture?" — tokens: value, workplace, culture — no overlap
         { questionId: 'workplace-culture-values', answer: MARK_B, mode: 'text', skipped: false },
       ],
     });
     testUserId = user._id as mongoose.Types.ObjectId;
+    queueHistoryLookup(mockCreate);
 
-    // "IDE configuration" — tokens: IDE, configuration — no overlap with career/workplace
     await processMessage(testUserId.toString(), 'What IDE configuration do you recommend for TypeScript?');
 
-    const msgs = mockCreate.mock.calls[0][0].messages as any[];
-    const sys = msgs.find((m: any) => m.role === 'system');
-    const content: string = sys.content;
-
-    expect(content).toContain(MARK_A);
-    expect(content).toContain(MARK_B);
+    const answers = historyPayload(mockCreate).qna.map((q: any) => q.answer);
+    expect(answers).toEqual([MARK_A, MARK_B]);
   });
 
-  it('skipped entry answer text is absent from system prompt (skipped=true)', async () => {
+  it('skipped entry answer text is absent from the payload and the system prompt (skipped=true)', async () => {
     const SKIPPED_ANSWER = 'SKIPPED_ANSWER_MUST_NOT_APPEAR_unique5521';
 
     const user = await User.create({
@@ -262,20 +253,16 @@ describe('§3 KEY REGRESSION — full Q&A injection regardless of keyword overla
       ],
     });
     testUserId = user._id as mongoose.Types.ObjectId;
+    queueHistoryLookup(mockCreate);
 
     await processMessage(testUserId.toString(), 'Tell me your story about growing up');
 
-    const msgs = mockCreate.mock.calls[0][0].messages as any[];
-    const sys = msgs.find((m: any) => m.role === 'system');
-    const content: string = sys.content;
-
-    // Skipped answer must never appear
-    expect(content).not.toContain(SKIPPED_ANSWER);
-    // No Q&A block when only entry is skipped
-    expect(content).not.toContain('<user_qna_data>');
+    expect(systemPromptOf(mockCreate, 0)).not.toContain(SKIPPED_ANSWER);
+    expect(historyToolMessage(mockCreate)).not.toContain(SKIPPED_ANSWER);
+    expect(historyPayload(mockCreate).qna).toEqual([]);
   });
 
-  it('empty-string answer (skipped=false) is not injected — treated as blank/unanswered', async () => {
+  it('empty-string answer (skipped=false) is not delivered — treated as blank/unanswered', async () => {
     // Contract §3: "Skipped or empty answers are NOT injected."
     const user = await User.create({
       email: uniqueEmail('empty-ans'),
@@ -287,18 +274,15 @@ describe('§3 KEY REGRESSION — full Q&A injection regardless of keyword overla
       ],
     });
     testUserId = user._id as mongoose.Types.ObjectId;
+    queueHistoryLookup(mockCreate);
 
     await processMessage(testUserId.toString(), 'How would you describe your leadership style?');
 
-    const msgs = mockCreate.mock.calls[0][0].messages as any[];
-    const sys = msgs.find((m: any) => m.role === 'system');
-    const content: string = sys.content;
-
-    // Empty answer → no Q&A block injected
-    expect(content).not.toContain('<user_qna_data>');
+    expect(historyPayload(mockCreate).qna).toEqual([]);
+    expect(systemPromptOf(mockCreate, 0)).toContain('0 answered Q&A');
   });
 
-  it('mixed: answered entry present; adjacent skipped entry absent', async () => {
+  it('mixed: answered entry present in the payload; adjacent skipped entry absent', async () => {
     const ANSWERED_MARK = 'ANSWERED_CONTENT_XYZ_unique3847';
     const SKIPPED_MARK = 'SKIPPED_CONTENT_XYZ_unique2958';
 
@@ -313,20 +297,17 @@ describe('§3 KEY REGRESSION — full Q&A injection regardless of keyword overla
       ],
     });
     testUserId = user._id as mongoose.Types.ObjectId;
+    queueHistoryLookup(mockCreate);
 
     await processMessage(testUserId.toString(), 'Help me describe my IDE and tooling preferences');
 
-    const msgs = mockCreate.mock.calls[0][0].messages as any[];
-    const sys = msgs.find((m: any) => m.role === 'system');
-    const content: string = sys.content;
-
-    expect(content).toContain(ANSWERED_MARK);
-    expect(content).not.toContain(SKIPPED_MARK);
-    // Q&A block present because at least one answered entry exists
-    expect(content).toContain('<user_qna_data>');
+    const raw = historyToolMessage(mockCreate);
+    expect(raw).toContain(ANSWERED_MARK);
+    expect(raw).not.toContain(SKIPPED_MARK);
+    expect(historyPayload(mockCreate).qna).toHaveLength(1);
   });
 
-  it('voice-transcribed answer is injected under full injection even with no keyword overlap', async () => {
+  it('voice-transcribed answer is in the payload even with no keyword overlap', async () => {
     const VOICE_MARK = 'VOICE_ANSWER_UNIQUE_8821: I built a distributed load balancer in Go for fun';
 
     const user = await User.create({
@@ -335,30 +316,27 @@ describe('§3 KEY REGRESSION — full Q&A injection regardless of keyword overla
       name: 'Voice Mark User',
       resume: { skills: ['Go'] },
       qna: [
-        // "What are your salary expectations?" — tokens: salary, expectations — no overlap with IDE message
         { questionId: 'salary-expectations', answer: VOICE_MARK, mode: 'voice', skipped: false },
       ],
     });
     testUserId = user._id as mongoose.Types.ObjectId;
+    queueHistoryLookup(mockCreate);
 
     await processMessage(testUserId.toString(), 'Draft a cover letter talking about my IDE setup');
 
-    const msgs = mockCreate.mock.calls[0][0].messages as any[];
-    const sys = msgs.find((m: any) => m.role === 'system');
-    const content: string = sys.content;
-
-    // Voice answer must be injected regardless of keyword mismatch
-    expect(content).toContain(VOICE_MARK);
+    const q = historyPayload(mockCreate).qna[0];
+    expect(q.answer).toBe(VOICE_MARK);
+    expect(q.mode).toBe('voice');
   });
 });
 
 // ---------------------------------------------------------------------------
-// §4 JOB CONVERSATIONS — keyword-relevance retrieval, NOT full injection.
-//    An answered Q&A with zero keyword overlap with the job message must NOT
-//    appear in the system prompt for a job conversation.
+// §4 JOB CONVERSATIONS — job context stays in the system prompt; the profile
+//    Q&A is NOT injected into it (onlyjobs-la0f) but reaches the model through
+//    the same forced load_user_history lookup as general chat.
 // ---------------------------------------------------------------------------
 
-describe('§4 JOB CONVERSATIONS — keyword-relevance (not full injection)', () => {
+describe('§4 JOB CONVERSATIONS — job context in the prompt, profile Q&A via the lookup', () => {
   // Inline helpers matching the pattern from chat.job.test.ts
   async function makeJobChatUser() {
     emailSeq++;
@@ -419,7 +397,7 @@ describe('§4 JOB CONVERSATIONS — keyword-relevance (not full injection)', () 
     });
   }
 
-  it('unrelated Q&A answer absent from job conversation system prompt (keyword-relevance, not full injection)', async () => {
+  it('job conversation: <job_match_context> in the system prompt, profile Q&A only in the lookup payload', async () => {
     await makeJobChatUser();
     const job = await makeJobListing();
     const match = await makeMatchRecord(job._id as mongoose.Types.ObjectId);
@@ -430,6 +408,7 @@ describe('§4 JOB CONVERSATIONS — keyword-relevance (not full injection)', () 
       .send({ contextType: 'job', contextMatchId: String(match._id) });
     expect(upsertRes.status).toBe(200);
     const { conversationId } = upsertRes.body;
+    queueHistoryLookup(mockCreate);
 
     // Message with NO overlap with "fun", "activities", "archery", "model", "ships"
     const msgRes = await request(testApp)
@@ -437,7 +416,7 @@ describe('§4 JOB CONVERSATIONS — keyword-relevance (not full injection)', () 
       .send({ message: 'What does this engineering position involve?', conversationId });
 
     expect(msgRes.status).toBe(200);
-    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockCreate).toHaveBeenCalledTimes(2);
 
     const callArgs = mockCreate.mock.calls[0][0];
     const sys = (callArgs.messages as any[]).find((m: any) => m.role === 'system');
@@ -448,10 +427,12 @@ describe('§4 JOB CONVERSATIONS — keyword-relevance (not full injection)', () 
     expect(content).toContain('<job_match_context>');
     expect(content).toContain('Senior TypeScript Engineer');
 
-    // The fun-activities answer must NOT appear — job conversations use keyword-relevance, not full injection.
-    // If full injection was mistakenly applied to job convs, this assertion fails → FINDING.
+    // Profile Q&A is not part of the system prompt in job chat either...
     expect(content).not.toContain('JOB_CONV_UNRELATED_ANSWER_unique8847');
-    expect(content).not.toContain('competitive archery and building model ships');
+    // ...it is delivered by the forced lookup, whatever the keyword overlap with the message
+    expect(mockCreate.mock.calls[0][0].tool_choice).toEqual({ type: 'function', function: { name: 'load_user_history' } });
+    const answers = historyPayload(mockCreate).qna.map((q: any) => q.answer);
+    expect(answers).toEqual(['JOB_CONV_UNRELATED_ANSWER_unique8847: I enjoy competitive archery and building model ships as hobbies']);
   });
 });
 
@@ -531,23 +512,18 @@ describe('§5 RATE LIMIT — 429 response copy', () => {
 });
 
 // ---------------------------------------------------------------------------
-// §6 BUDGET/DROP — when Q&A answers exceed ~120000 chars total, older entries
-//    are dropped with a VISIBLE omission note (not silently removed).
-//    Per-answer cap: 2000 chars. Each entry contributes ~2017 chars to totalChars.
-//    Seeding 65 answers × 2000 chars ≈ 130 000 chars > 120 000-char budget.
+// §6 BUDGET/DROP — when the whole history exceeds the lookup cap (default 24000 chars), the
+//    payload drops the LEAST relevant items with a VISIBLE omitted list (titles + indexes),
+//    never silently, and never half an answer.
+//    65 answers x 2000 chars = 130000 chars >> cap.
 // ---------------------------------------------------------------------------
 
-describe('§6 BUDGET/DROP — omission note for oversized Q&A block', () => {
-  it('emits a visible omission note when answered Q&A exceeds the total budget', async () => {
-    // 65 answers × 2000 chars ≈ 130 000 chars > 120 000-char budget.
-    // Per-answer cap is 2000 chars; answers at exactly the cap are NOT truncated,
-    // so each contributes ~2017 chars to the running total (entry + "\n\n" separator).
-    // With 65 entries, the budget overflows at entry ~60 → trailing entries dropped.
+describe('§6 BUDGET/DROP — omitted list for an oversized history', () => {
+  it('lists omitted Q&A items visibly; kept items are complete; kept + omitted accounts for every answer', async () => {
     const PER_ANSWER_CHARS = 2000;
     const NUM_ENTRIES = 65;
     const qnaEntries = Array.from({ length: NUM_ENTRIES }, (_, i) => ({
       questionId: `q-budget-${i}`,
-      // Distinct marker prefix + padding to reach PER_ANSWER_CHARS
       answer: `BUDGET_ENTRY_${i}_${'B'.repeat(PER_ANSWER_CHARS - `BUDGET_ENTRY_${i}_`.length)}`,
       mode: 'text' as const,
       skipped: false,
@@ -561,41 +537,35 @@ describe('§6 BUDGET/DROP — omission note for oversized Q&A block', () => {
       qna: qnaEntries,
     });
     testUserId = user._id as mongoose.Types.ObjectId;
+    queueHistoryLookup(mockCreate);
 
     await processMessage(testUserId.toString(), 'Show me all my answers please');
 
-    expect(mockCreate).toHaveBeenCalledTimes(1);
-    const msgs = mockCreate.mock.calls[0][0].messages as any[];
-    const sys = msgs.find((m: any) => m.role === 'system');
-    expect(sys).toBeDefined();
-    const content: string = sys.content;
+    expect(mockCreate).toHaveBeenCalledTimes(2);
+    const raw = historyToolMessage(mockCreate);
+    const payload = JSON.parse(raw);
 
-    // 1. Q&A block present
-    expect(content).toContain('<user_qna_data>');
+    // 1. The cap held (24000 default; bundle skeleton is small)
+    expect(raw.length).toBeLessThanOrEqual(24000);
 
-    // 2. Visible omission note — entries were dropped, not silently
-    expect(content).toMatch(/omit|drop|not shown|additional|more.*question|not.*all|remaining/i);
+    // 2. Visible omission section, with titles and indexes
+    expect(payload.omitted).toBeDefined();
+    expect(payload.omitted.count).toBeGreaterThan(0);
+    expect(payload.omitted.note).toMatch(/get_history_item/);
+    expect(payload.omitted.items[0]).toMatchObject({ section: 'qna', title: expect.stringContaining('q-budget-') });
 
-    // 3. Not all 15 entries appear (budget exceeded → some dropped)
-    const appearedIndices = Array.from({ length: NUM_ENTRIES }, (_, i) => i)
-      .filter(i => content.includes(`BUDGET_ENTRY_${i}_`));
-    expect(appearedIndices.length).toBeLessThan(NUM_ENTRIES);
+    // 3. Kept + omitted == all 65 answers: nothing vanished silently
+    expect(payload.qna.length + payload.omitted.count).toBe(NUM_ENTRIES);
+    expect(payload.qna.length).toBeGreaterThan(0);
+    expect(payload.qna.length).toBeLessThan(NUM_ENTRIES);
 
-    // 4. Entries that DO appear are complete (no silent mid-answer truncation)
-    for (const i of appearedIndices) {
-      expect(content).toContain(qnaEntries[i].answer);
-    }
-
-    // 5. At least some entries appeared at all
-    if (appearedIndices.length === 0) {
-      throw new Error(
-        'No budget entries appeared in the system prompt — implementation may have silently dropped everything without an omission note',
-      );
+    // 4. Entries that DO appear are complete (no mid-answer truncation)
+    for (const kept of payload.qna) {
+      expect(kept.answer).toBe(qnaEntries[kept.index].answer);
     }
   });
 
-  it('under-budget block shows NO omission note and all entries present', async () => {
-    // 10 answers × 350 chars ≈ 3 500 chars — well under 120 000
+  it('under-budget history shows NO omitted section and all entries present', async () => {
     const answers = Array.from({ length: 10 }, (_, i) => ({
       questionId: `q-small-${i}`,
       answer: `SMALL_ENTRY_${i}_${'S'.repeat(350 - `SMALL_ENTRY_${i}_`.length)}`,
@@ -611,32 +581,28 @@ describe('§6 BUDGET/DROP — omission note for oversized Q&A block', () => {
       qna: answers,
     });
     testUserId = user._id as mongoose.Types.ObjectId;
+    queueHistoryLookup(mockCreate);
 
     await processMessage(testUserId.toString(), 'Tell me about my experience and background');
 
-    const msgs = mockCreate.mock.calls[0][0].messages as any[];
-    const sys = msgs.find((m: any) => m.role === 'system');
-    const content: string = sys.content;
-
-    // All 10 entries present (under budget)
-    for (let i = 0; i < 10; i++) {
-      expect(content).toContain(`SMALL_ENTRY_${i}_`);
-    }
+    const payload = historyPayload(mockCreate);
+    expect(payload.omitted).toBeUndefined();
+    expect(payload.qna.map((q: any) => q.answer)).toEqual(answers.map((a) => a.answer));
   });
 });
 
 // ---------------------------------------------------------------------------
-// §6b REALISTIC BUDGET — a realistic full answered set (40 answers × ~500 chars)
-//     is fully injected with NO omission note, and a distinctive sentence from
-//     the LAST answer is present (proving later answers are not dropped at the
-//     old 24000-char boundary).
+// §6b REALISTIC BUDGET — a realistic full answered set (40 answers x ~300 chars) is fully
+//     delivered with NO omitted section, and the LAST answer is present.
+//     (Was 40 x 500 under the old 120000-char prompt budget. The lookup cap is 24000 chars
+//     including JSON structure, so 40 x 500 now legitimately triggers the omitted list; that
+//     path is covered in §6.)
 // ---------------------------------------------------------------------------
 
-describe('§6b REALISTIC BUDGET — full answered set injected without omission', () => {
-  it('40 answers × ~500 chars fully injected; last-answer marker present; no omission note', async () => {
+describe('§6b REALISTIC BUDGET — full answered set delivered without omission', () => {
+  it('40 answers x ~300 chars fully delivered; last-answer marker present; no omitted section', async () => {
     const NUM_ANSWERS = 40;
-    const PER_ANSWER = 500;
-    // Total ≈ 20 000 chars — well under the 120 000-char budget
+    const PER_ANSWER = 300;
     const LAST_ANSWER_MARK =
       'LAST_ANSWER_DISTINCTIVE_unique4492_deployed_realtime_event_streaming_pipeline_iot_telemetry';
 
@@ -662,28 +628,18 @@ describe('§6b REALISTIC BUDGET — full answered set injected without omission'
       qna: answers,
     });
     testUserId = user._id as mongoose.Types.ObjectId;
+    queueHistoryLookup(mockCreate);
 
     await processMessage(testUserId.toString(), 'Tell me about my background and experience');
 
-    expect(mockCreate).toHaveBeenCalledTimes(1);
-    const msgs = mockCreate.mock.calls[0][0].messages as any[];
-    const sys = msgs.find((m: any) => m.role === 'system');
-    expect(sys).toBeDefined();
-    const content: string = sys.content;
-
-    // Q&A block present
-    expect(content).toContain('<user_qna_data>');
-
-    // All 40 entries fully present — no budget drop
+    expect(mockCreate).toHaveBeenCalledTimes(2);
+    const payload = historyPayload(mockCreate);
+    expect(payload.qna).toHaveLength(NUM_ANSWERS);
     for (let i = 0; i < NUM_ANSWERS; i++) {
-      expect(content).toContain(answers[i].answer.slice(0, 30));
+      expect(payload.qna[i].answer).toBe(answers[i].answer);
     }
-
-    // Distinctive last-answer marker present — proves last entry not dropped at old 24 000 boundary
-    expect(content).toContain(LAST_ANSWER_MARK);
-
-    // No omission note — everything fit under the 120 000-char budget
-    expect(content).not.toMatch(/omit|drop|not shown|additional.*question|remaining.*question/i);
+    expect(payload.qna[NUM_ANSWERS - 1].answer).toContain(LAST_ANSWER_MARK);
+    expect(payload.omitted).toBeUndefined();
   });
 });
 
@@ -702,7 +658,7 @@ describe('§6b REALISTIC BUDGET — full answered set injected without omission'
 // ---------------------------------------------------------------------------
 
 describe('§7 DATA PRECEDENCE — current Q&A outranks contradictory saved memory', () => {
-  it('system prompt carries Q&A fact, contradictory memory, AND explicit precedence language', async () => {
+  it('the lookup payload carries the Q&A fact, the prompt carries the contradictory memory AND explicit precedence language', async () => {
     // A distinctive fact present in current Q&A
     const QNA_FACT =
       'At Fearn I was the sole engineer alongside two non-technical co-founders on a platform for bulk operations on thousands of records';
@@ -740,35 +696,30 @@ describe('§7 DATA PRECEDENCE — current Q&A outranks contradictory saved memor
       ],
     });
 
+    queueHistoryLookup(mockCreate);
+
     await processMessage(testUserId.toString(), 'Tell me about my work experience');
 
-    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockCreate).toHaveBeenCalledTimes(2);
     const msgs = mockCreate.mock.calls[0][0].messages as any[];
     const sys = msgs.find((m: any) => m.role === 'system');
     expect(sys).toBeDefined();
     const content: string = sys.content;
 
-    // (a) Current Q&A fact is present — inside <user_qna_data>
-    expect(content).toContain('<user_qna_data>');
-    expect(content).toContain(QNA_FACT);
+    // (a) Current Q&A fact is in the lookup payload (what the model reads this turn)
+    expect(historyPayload(mockCreate).qna[0].answer).toBe(QNA_FACT);
 
-    // (b) Contradictory memory value is also present (memory still injected)
+    // (b) Contradictory memory value is also present in the prompt (memory is still injected - not hidden)
     expect(content).toContain(MEMORY_CONTRADICTION);
 
-    // (c) Explicit precedence language instructs the model to trust current profile/Q&A
-    //     over saved memory / earlier summaries when they conflict.
-    //
-    //     Two assertions required — the old single regex matched "authoritative" from an
-    //     UNRELATED guardrail bullet ("their correction is authoritative"), so the §7
-    //     data-precedence bullets could be deleted and the test still passed.
-    //
-    //     (c1) "source of truth" appears ONLY in the data-precedence bullet, not in the
-    //          unrelated guardrail — so this guards the first bullet specifically.
-    //     (c2) A memory-precedence phrase from the second bullet — confirms the "saved
-    //          memory / summaries may be outdated, disregard the stale claim" instruction
-    //          is also present.
-    expect(content).toMatch(/source of truth/i);
-    expect(content).toMatch(/saved memory|earlier-conversation summar|outdated|disregard the stale|trust the current profile/i);
+    // (c) Explicit precedence language: only THIS turn's loaded data is authoritative, and memory / summaries /
+    //     earlier assistant messages may be wrong.
+    //     c1 is tied to the data-precedence bullet specifically (the unrelated bullet says "their correction is
+    //     authoritative", which this regex does not match); c2 is the memory-may-be-wrong half.
+    expect(content).toMatch(/Only the load_user_history result of THIS turn is authoritative/);
+    expect(content).toMatch(/saved memory[^.]*may be wrong or outdated/i);
+    //     c3 the memory list itself is labelled as subordinate to the loaded history
+    expect(content).toMatch(/What I know about you \(may be outdated - the loaded history wins on any conflict\)/);
   });
 });
 
