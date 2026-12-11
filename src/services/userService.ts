@@ -15,6 +15,7 @@ import { getAnswerComposerInstructions } from "../utils/getAnswerComposerInstruc
 import { detectUnseenContent } from "../utils/detectUnseenContent";
 import { IJobListing } from "../models/JobListing";
 import { IMatchRecord } from "../models/MatchRecord";
+import { parseModelJson } from "../utils/parseModelJson";
 import { hasMeaningfulResume } from "../utils/resumePredicate";
 
 let _openai: OpenAI | null = null;
@@ -195,8 +196,11 @@ export const parseUserCV = async (uploadedFilePath: string) => {
   return parsed;
 };
 
-export const getAIQuestion = async (user: IUser) => {
-  const answers = user.qna || [];
+const MAX_QNA_WRITE_ATTEMPTS = 10;
+
+type QnaMutation = (qna: AnsweredQuestion[]) => AnsweredQuestion[] | null;
+
+const promptUserData = (user: IUser) => {
   const partialUserData = user.toObject();
   delete partialUserData._id;
   delete partialUserData.__v;
@@ -205,25 +209,71 @@ export const getAIQuestion = async (user: IUser) => {
   delete partialUserData.updatedAt;
   delete partialUserData.isVerified;
   delete partialUserData.qna;
+  delete partialUserData.qnaVersion;
+  return partialUserData;
+};
+
+export const updateUserQna = async (
+  userId: IUser["_id"],
+  mutate: QnaMutation
+): Promise<boolean> => {
+  for (let attempt = 0; attempt < MAX_QNA_WRITE_ATTEMPTS; attempt++) {
+    const current = await User.findById(userId).select("qna qnaVersion").lean();
+    if (!current) throw new Error("User not found");
+
+    const version = current.qnaVersion ?? 0;
+    const next = mutate(current.qna || []);
+    if (!next) return true;
+
+    const result = await User.updateOne(
+      {
+        _id: userId,
+        qnaVersion: version === 0 ? { $in: [0, null] } : version,
+      },
+      { $set: { qna: next, qnaVersion: version + 1 } }
+    );
+    if (result.matchedCount > 0) return true;
+  }
+  throw new Error("Could not save Q&A changes, please try again");
+};
+
+export const resetUserQna = async (userId: IUser["_id"]) => {
+  await User.updateOne({ _id: userId }, [
+    {
+      $set: {
+        qna: [],
+        qnaVersion: { $add: [{ $ifNull: ["$qnaVersion", 0] }, 1] },
+      },
+    },
+  ]);
+};
+
+export const isKnownQuestionId = (user: IUser, questionId: string) =>
+  questions.some((q) => q.id === questionId) ||
+  (user.qna || []).some((row) => row.questionId === questionId);
+
+export const getAIQuestion = async (user: IUser) => {
+  const answers = user.qna || [];
+  const pendingQuestions = questions.filter(
+    (question: Question) =>
+      !answers.some((answer) => answer.questionId === question.id)
+  );
+
+  if (pendingQuestions.length === 0) {
+    return JSON.stringify({
+      questionId: null,
+      question: "You've answered everything we have.",
+    });
+  }
 
   try {
-    const pendingQuestions = questions.filter((question: Question) => {
-      const existingIndex = answers.findIndex(
-        (answer) =>
-          answer.questionId === question.id ||
-          (answer.questionId === question.id && answer.skipped)
-      );
-
-      return existingIndex < 0;
-    });
-
     const response = await getOpenAI().chat.completions.create({
       model: process.env.GPT_MODEL || "gpt-4o-mini",
       messages: [
         {
           role: "system",
           content: getQuestionsInstructions(
-            partialUserData,
+            promptUserData(user),
             answers,
             pendingQuestions
           ),
@@ -231,85 +281,86 @@ export const getAIQuestion = async (user: IUser) => {
       ],
     });
 
-    const question = response.choices?.[0]?.message?.content;
+    const content = response.choices?.[0]?.message?.content;
 
-    if (!question) throw new Error("Empty response from OpenAI");
+    let parsed: { questionId?: unknown; question?: unknown } | null = null;
+    if (content) {
+      const raw = parseModelJson(content);
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        parsed = raw as { questionId?: unknown; question?: unknown };
+      }
+    }
+    const chosen = pendingQuestions.find((q) => q.id === parsed?.questionId);
+    const pick = chosen ?? pendingQuestions[0];
+    const text =
+      chosen && typeof parsed?.question === "string" && parsed.question.trim()
+        ? parsed.question
+        : pick.question;
 
-    return question;
+    return JSON.stringify({ questionId: pick.id, question: text });
   } catch (e) {
     console.error("Error generating AI question:", e);
-    return null;
+    return JSON.stringify({
+      questionId: pendingQuestions[0].id,
+      question: pendingQuestions[0].question,
+    });
   }
 };
 
-export const answerQuestion = async (user: IUser, answer: AnsweredQuestion) => {
-  const answers = user.qna || [];
-  const partialUserData = user.toObject();
-  delete partialUserData._id;
-  delete partialUserData.__v;
-  delete partialUserData.password;
-  delete partialUserData.createdAt;
-  delete partialUserData.updatedAt;
-  delete partialUserData.isVerified;
-  delete partialUserData.qna;
-  const aiContent = getAnswersInstructions(
-    answer,
-    questions,
-    answers,
-    partialUserData
-  );
-
+const rephraseAnswer = async (
+  user: IUser,
+  answer: AnsweredQuestion
+): Promise<string> => {
   try {
     const response = await getOpenAI().chat.completions.create({
       model: process.env.GPT_MODEL || "gpt-4o-mini",
       messages: [
         {
           role: "system",
-          content: aiContent,
+          content: getAnswersInstructions(
+            answer,
+            questions.find((q) => q.id === answer.questionId),
+            promptUserData(user)
+          ),
         },
       ],
     });
 
     const result = response.choices?.[0]?.message?.content;
+    if (!result) return answer.answer;
 
-    if (!result) throw new Error("Empty response from OpenAI");
+    const parsed = parseModelJson(result);
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+    const match = items.find(
+      (item) => item && item.questionId === answer.questionId
+    );
+    const rephrased = match?.rephrasedAnswer;
 
-    const parsedResponses = JSON.parse(result);
-
-    if (parsedResponses.length === 0) {
-      console.error("No responses found in parsed output");
-      return false;
-    }
-
-    const finalAnswers = [...answers];
-
-    parsedResponses.forEach((item: any) => {
-      const existingIndex = finalAnswers.findIndex(
-        (answer) => answer.questionId === item.questionId
-      );
-
-      if (existingIndex >= 0) {
-        finalAnswers[existingIndex] = {
-          questionId: item.questionId,
-          answer: item.rephrasedAnswer,
-          mode: answer.mode,
-        };
-      } else {
-        finalAnswers.push({
-          questionId: item.questionId,
-          answer: item.rephrasedAnswer,
-          mode: answer.mode,
-        });
-      }
-    });
-
-    await User.findByIdAndUpdate(user._id, { qna: finalAnswers });
-
-    return true;
+    return typeof rephrased === "string" && rephrased.trim()
+      ? rephrased
+      : answer.answer;
   } catch (e) {
-    console.error("Error answering question:", e);
-    return null;
+    console.error("Error rephrasing answer:", e);
+    return answer.answer;
   }
+};
+
+export const answerQuestion = async (user: IUser, answer: AnsweredQuestion) => {
+  const finalAnswer = await rephraseAnswer(user, answer);
+  const row: AnsweredQuestion = {
+    questionId: answer.questionId,
+    answer: finalAnswer,
+    mode: answer.mode,
+    skipped: false,
+  };
+
+  return updateUserQna(user._id, (qna) => {
+    const index = qna.findIndex((r) => r.questionId === row.questionId);
+    if (index < 0) return [...qna, row];
+    const next = [...qna];
+    next[index] = row;
+    return next;
+  });
 };
 
 export const parseAudioAnswer = async (audioBuffer: ReadStream) => {
@@ -351,29 +402,36 @@ export const getUserQnA = async (user: IUser) => {
   return answeredQuestions;
 };
 
+export const getUserQnAForClient = async (user: IUser) =>
+  (user.qna || []).map((item) => {
+    const question = questions.find((q) => q.id === item.questionId);
+
+    return {
+      id: item.questionId,
+      questionId: item.questionId,
+      question: question?.question ?? "Earlier question",
+      category: question?.category ?? "Other",
+      answer: item.answer,
+      mode: item.mode,
+      skipped: !!item.skipped,
+      stale: !question,
+    };
+  });
+
 export const skipQuestion = async (user: IUser, questionId: string) => {
-  const answers = user.qna || [];
-
-  const existingIndex = answers.findIndex(
-    (answer) => answer.questionId === questionId
-  );
-
-  if (existingIndex >= 0) {
-    // we don't do anything if the question is already answered
-    return true;
-  }
-
-  const skippedQuestion = {
+  const skippedQuestion: AnsweredQuestion = {
     questionId,
     answer: "",
     mode: "text",
     skipped: true,
   };
 
-  const finalAnswers = [...answers, skippedQuestion];
-  await User.findByIdAndUpdate(user._id, { qna: finalAnswers });
-
-  return true;
+  // we don't do anything if the question already has a row
+  return updateUserQna(user._id, (qna) =>
+    qna.some((row) => row.questionId === questionId)
+      ? null
+      : [...qna, skippedQuestion]
+  );
 };
 
 export const getAnswerForQuestion = async (

@@ -16,7 +16,9 @@ import {
   getAIQuestion,
   getAnswerForQuestion,
   getUserNameById,
-  getUserQnA,
+  getUserQnAForClient,
+  isKnownQuestionId,
+  resetUserQna,
   parseAudioAnswer,
   parseUserCV,
   skipQuestion,
@@ -519,6 +521,11 @@ export const setUserAnswer = asyncHandler(
       throw new Error("User not found");
     }
 
+    if (!isKnownQuestionId(user, answer.questionId)) {
+      res.status(400);
+      throw new Error("Unknown question");
+    }
+
     const response = await answerQuestion(user, answer);
 
     if (!response) {
@@ -559,6 +566,11 @@ export const setAudioAnswer = asyncHandler(
     if (!user) {
       res.status(404);
       throw new Error("User not found");
+    }
+
+    if (!isKnownQuestionId(user, questionId)) {
+      res.status(400);
+      throw new Error("Unknown question");
     }
 
     const file = req.file;
@@ -615,7 +627,7 @@ export const getAnsweredQuestions = asyncHandler(
       throw new Error("User not found");
     }
 
-    const answeredQuestions = await getUserQnA(user);
+    const answeredQuestions = await getUserQnAForClient(user);
 
     res.status(200).json({
       answeredQuestions,
@@ -1081,6 +1093,7 @@ export const getUserProfile = asyncHandler(
         guideProgress: progressMap,
         isVerified: user.isVerified,
         answeredQuestionsCount: user.qna?.filter(q => !q.skipped && q.answer).length || 0,
+        skippedQuestionsCount: user.qna?.filter(q => q.skipped).length || 0,
       },
     });
   }
@@ -1514,8 +1527,8 @@ export const factoryResetUserAccount = asyncHandler(
       matchingEnabled: true,
     };
     user.skippedJobs = [];
-    user.qna = [];
     await user.save();
+    await resetUserQna(user._id);
     await deleteAllMatches(userId);
     await deleteSignalsForUser(userId);
     // todo: we should reset any usage metrics in the future if any

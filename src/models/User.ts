@@ -66,6 +66,7 @@ export interface IUser extends Document {
   updatedAt: Date;
   isVerified: boolean; // New field for email verification status
   qna: AnsweredQuestion[];
+  qnaVersion?: number;
   walletBalance: number; // Wallet balance in USD
   pendingEmail?: string;
   emailVerificationToken?: string;
@@ -145,6 +146,7 @@ const UserSchema: Schema = new Schema(
         skipped: { type: Boolean, default: false },
       },
     ],
+    qnaVersion: { type: Number, default: 0 },
     walletBalance: { type: Number, default: 0, min: 0 },
     pendingEmail: { type: String },
     emailVerificationToken: { type: String },

@@ -35,6 +35,7 @@ import {
 import { protect } from "../middleware/authMiddleware";
 import upload from "../middleware/fileUpload";
 import { cvUploadErrorHandler } from "../middleware/cvUploadErrors";
+import { qnaLimiter } from "../middleware/qnaRateLimit";
 import audioUpload from "../middleware/audioUpload";
 
 const router = express.Router();
@@ -67,11 +68,12 @@ router.get("/skills/search", protect, searchSkills);
 router.put("/profile", protect, updateUserProfile);
 router.get("/profile", protect, getUserProfile);
 router.post("/cv", protect, upload.single("file"), cvUploadErrorHandler, updateUserCV);
-router.get("/question", protect, getQuestion);
-router.post("/answer", protect, setUserAnswer);
+router.get("/question", protect, qnaLimiter, getQuestion);
+router.post("/answer", protect, qnaLimiter, setUserAnswer);
 router.post(
   "/answer-audio",
   protect,
+  qnaLimiter,
   audioUpload.single("file"),
   setAudioAnswer
 );

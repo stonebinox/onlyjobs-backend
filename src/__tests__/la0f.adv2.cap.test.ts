@@ -12,8 +12,8 @@ jest.mock('openai', () => {
 
 import OpenAI from 'openai';
 import User from '../models/User';
+import { processMessage } from '../services/chatService';
 
-const { processMessage } = require('../services/chatService');
 const mockCreate: jest.Mock = (OpenAI as any).__mockCreate;
 
 const SECTIONS = ['experience', 'projects', 'qna', 'certifications', 'achievements', 'volunteerExperience', 'interests'];
