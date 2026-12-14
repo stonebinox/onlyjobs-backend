@@ -707,30 +707,31 @@ describe("R8 failure paths", () => {
 });
 
 // ================================================================ R9
-describe("R9 reasoning_effort gating", () => {
-  const reasoning = ["gpt-5-mini", "gpt-5", "o1", "o3-mini", "o4-mini"];
-  const plain = ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4-turbo"];
+describe("R9 reasoning_effort is never sent with tools", () => {
+  const models_ = ["gpt-5.4-mini", "gpt-5.4", "gpt-5-mini", undefined, "gpt-4o-mini"];
 
-  it.each(reasoning)("GPT_MODEL=%s sends reasoning_effort medium on chat completions", async (model) => {
+  it.each(models_)("GPT_MODEL=%s sends NO reasoning_effort on any completion", async (model) => {
     const u = await seedUser();
-    process.env.GPT_MODEL = model;
+    if (model !== undefined) process.env.GPT_MODEL = model;
     const svc = loadService();
     await svc.processMessage(u._id, "hello");
     const chat = mockCalls.filter((c) => c.body.tools);
-    expect(chat.length).toBeGreaterThan(0);
+    expect(chat.length).toBeGreaterThan(1);
     for (const c of chat) {
-      expect(c.body.model).toBe(model);
-      expect(c.body.reasoning_effort).toBe("medium");
+      expect(c.body.model).toBe(model ?? "gpt-5-mini");
+      expect(c.body).not.toHaveProperty("reasoning_effort");
     }
   });
 
-  it.each(plain)("GPT_MODEL=%s sends NO reasoning_effort", async (model) => {
+  it("after a synthetic lookup the follow-up completion still sends NO reasoning_effort", async () => {
     const u = await seedUser();
-    process.env.GPT_MODEL = model;
+    process.env.GPT_MODEL = "gpt-5.4-mini";
     const svc = loadService();
+    mockHandler = () => completion("PLAIN-REPLY");
     await svc.processMessage(u._id, "hello");
+    expect(mockCalls).toHaveLength(2);
     for (const c of mockCalls) {
-      expect(c.body.model).toBe(model);
+      expect(c.body.tools.length).toBeGreaterThan(0);
       expect(c.body).not.toHaveProperty("reasoning_effort");
     }
   });

@@ -432,42 +432,25 @@ describe('job chat', () => {
   });
 });
 
-describe('reasoning_effort allow-list', () => {
-  const effortFor = async (model: string | undefined) => {
-    if (model === undefined) delete process.env.GPT_MODEL;
-    else process.env.GPT_MODEL = model;
-    mockCreate.mockClear();
-    await makeUser();
-    await processMessage(userId.toString(), 'hi');
-    return mockCreate.mock.calls[0][0];
-  };
-
-  it.each([['gpt-5-mini'], ['gpt-5'], ['o3-mini'], ['o4-mini']])('%s gets reasoning_effort "medium"', async (model) => {
-    expect((await effortFor(model)).reasoning_effort).toBe('medium');
-  });
-
-  it('default model (GPT_MODEL unset => gpt-5-mini) gets reasoning_effort "medium"', async () => {
-    const args = await effortFor(undefined);
-    expect(args.model).toBe('gpt-5-mini');
-    expect(args.reasoning_effort).toBe('medium');
-  });
-
-  it.each([['gpt-4o-mini'], ['gpt-4.1'], ['gpt-5-chat-latest'], ['gpt-adversarial-model-sentinel']])('%s does NOT get reasoning_effort', async (model) => {
-    expect(await effortFor(model)).not.toHaveProperty('reasoning_effort');
-  });
-
-  it('every completion in a multi-round turn carries reasoning_effort, and none carries sampling params', async () => {
-    process.env.GPT_MODEL = 'gpt-5-mini';
-    await makeUser();
-    queueHistoryLookup(mockCreate);
-    await processMessage(userId.toString(), 'hi');
-    expect(mockCreate).toHaveBeenCalledTimes(2);
-    for (const [body] of mockCreate.mock.calls) {
-      expect(body.reasoning_effort).toBe('medium');
-      expect(body).not.toHaveProperty('temperature');
-      expect(body).not.toHaveProperty('top_p');
-    }
-  });
+describe('reasoning_effort is never sent with tools', () => {
+  it.each([['gpt-5.4-mini'], ['gpt-5.4'], ['gpt-5-mini'], [undefined]])(
+    'GPT_MODEL=%s: no completion in a multi-round turn has a reasoning_effort key or sampling params',
+    async (model) => {
+      if (model === undefined) delete process.env.GPT_MODEL;
+      else process.env.GPT_MODEL = model;
+      await makeUser();
+      queueHistoryLookup(mockCreate);
+      await processMessage(userId.toString(), 'hi');
+      expect(mockCreate).toHaveBeenCalledTimes(2);
+      for (const [body] of mockCreate.mock.calls) {
+        expect(body.model).toBe(model ?? 'gpt-5-mini');
+        expect(body.tools.length).toBeGreaterThan(0);
+        expect(body).not.toHaveProperty('reasoning_effort');
+        expect(body).not.toHaveProperty('temperature');
+        expect(body).not.toHaveProperty('top_p');
+      }
+    },
+  );
 
   it('the conversation-summary call has NO reasoning_effort (summarizeOlderMessages untouched)', async () => {
     process.env.GPT_MODEL = 'gpt-5-mini';
@@ -486,7 +469,7 @@ describe('reasoning_effort allow-list', () => {
     expect(summaryCall).toBeDefined();
     expect(summaryCall![0]).not.toHaveProperty('reasoning_effort');
     expect(summaryCall![0]).not.toHaveProperty('tool_choice');
-    expect(mainCall![0].reasoning_effort).toBe('medium');
+    expect(mainCall![0]).not.toHaveProperty('reasoning_effort');
     expect(mainCall![0].tool_choice).toEqual(FORCED);
   });
 });

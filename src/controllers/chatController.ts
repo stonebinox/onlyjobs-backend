@@ -7,6 +7,13 @@ import ChatConversation from "../models/ChatConversation";
 import ChatMemory from "../models/ChatMemory";
 import MatchRecord from "../models/MatchRecord";
 
+// The only error texts a sendMessage 404 may return to the client.
+const KNOWN_NOT_FOUND_MESSAGES = new Set([
+  "Conversation not found",
+  "Match not found",
+  "Job conversation has no contextMatchId",
+]);
+
 // @desc    Send a message to the AI chat
 // @route   POST /api/chat/
 // @access  Private
@@ -32,11 +39,17 @@ export const sendMessage = expressAsyncHandler(
 
       res.json({ reply: result.reply, conversationId: result.conversationId });
     } catch (error: any) {
-      const errorMessage = error?.message || 'Chat processing failed';
-      if (errorMessage === 'Conversation not found' || error?.statusCode === 404) {
-        res.status(404).json({ error: errorMessage });
+      if (error?.message === 'Conversation not found' || error?.statusCode === 404) {
+        if (KNOWN_NOT_FOUND_MESSAGES.has(error.message)) {
+          res.status(404).json({ error: error.message });
+        } else {
+          console.error('[Chat] sendMessage failed:', error);
+          res.status(404).json({ error: "Not found" });
+        }
       } else {
-        res.status(500).json({ error: errorMessage });
+        // Never forward the raw message or error.status (OpenAI SDK errors carry both) to the client.
+        console.error('[Chat] sendMessage failed:', error);
+        res.status(500).json({ error: "Something went wrong. Please try again." });
       }
       return;
     }

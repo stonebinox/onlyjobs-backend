@@ -916,11 +916,18 @@ function estimateCostLabel(model: string, promptTokens: number, completionTokens
   return ((promptTokens * price.input + completionTokens * price.output) / 1_000_000).toFixed(5);
 }
 
-// reasoning_effort is only valid on reasoning models; sending it to anything else is a 400.
-function supportsReasoningEffort(model: string): boolean {
-  return /^(gpt-5|o\d)/i.test(model) && !/chat/i.test(model);
+// The only place tool-bearing completion params are built. Never add reasoning_effort: /v1/chat/completions rejects it
+// alongside function tools (gpt-5.4 family) and rejects the key outright on gpt-4o-mini. Omitting it works on both.
+function buildToolCompletionParams(
+  model: string,
+  messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[],
+  toolChoice: OpenAI.Chat.Completions.ChatCompletionToolChoiceOption
+): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming {
+  return { model, messages, tools, tool_choice: toolChoice };
 }
 
+// Do not add tools to this completion without building its params with buildToolCompletionParams.
 async function summarizeOlderMessages(
   openai: OpenAI,
   messages: { role: string; content: string }[],
@@ -1081,14 +1088,8 @@ export async function processMessage(
       try {
         response = await withTimeout(
           getOpenAI().chat.completions.create(
-            {
-              model,
-              messages: openaiMessages,
-              // After a synthetic lookup the history is already loaded; the other tools (get_history_item) stay available.
-              tools: synthetic ? TOOLS_AFTER_SYNTHETIC_LOOKUP : TOOLS,
-              tool_choice: toolChoice,
-              ...(supportsReasoningEffort(model) ? { reasoning_effort: "medium" as const } : {}),
-            },
+            // After a synthetic lookup the history is already loaded; the other tools (get_history_item) stay available.
+            buildToolCompletionParams(model, openaiMessages, synthetic ? TOOLS_AFTER_SYNTHETIC_LOOKUP : TOOLS, toolChoice),
             { signal: controller.signal }
           ),
           // The retry may use everything that is left of the turn budget.
