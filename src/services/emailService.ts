@@ -39,6 +39,20 @@ const ensureConfigured = () => {
   return true;
 };
 
+// Resend resolves with { error } on API failures instead of throwing
+const reportSendResult = (
+  result: { data: { id?: string } | null; error: { message: string } | null },
+  label: string,
+  to: string
+): boolean => {
+  if (result.error) {
+    console.error(`[EMAIL] ✗ Failed to send ${label} to ${to}:`, result.error.message);
+    return false;
+  }
+  console.log(`[EMAIL] ✓ Sent ${label} to ${to} (ID: ${result.data?.id || "unknown"})`);
+  return true;
+};
+
 export const sendInitialVerificationEmail = async (
   email: string,
   token: string
@@ -65,7 +79,7 @@ export const sendInitialVerificationEmail = async (
       <p>Welcome to onlyjobs! Please verify your email address to start receiving job matches.</p>
       <p>Click the button below to verify your email address.</p>
       ${renderEmailButton(verifyUrl, "Verify Email")}
-      <p style="margin-top:16px; color:#6b7280; font-size:14px;">This link will expire in 24 hours and can be used only once.</p>
+      <p style="margin-top:16px; color:#6b7280; font-size:14px;">This link works for 24 hours after the most recent verification email we sent.</p>
       <p style="margin-top:16px;">– The onlyjobs team</p>
   `;
   const html = renderEmailShell(inner);
@@ -85,12 +99,7 @@ export const sendInitialVerificationEmail = async (
       html,
     });
 
-    console.log(
-      `[EMAIL] ✓ Sent initial verification email to ${email} (ID: ${
-        result.data?.id || "unknown"
-      })`
-    );
-    return true;
+    return reportSendResult(result, "initial verification email", email);
   } catch (err: unknown) {
     const errorMessage = err instanceof Error ? err.message : String(err);
     console.error(
@@ -154,12 +163,7 @@ export const sendEmailChangeVerificationEmail = async (
       html,
     });
 
-    console.log(
-      `[EMAIL] ✓ Sent email change verification to ${newEmail} (ID: ${
-        result.data?.id || "unknown"
-      })`
-    );
-    return true;
+    return reportSendResult(result, "email change verification", newEmail);
   } catch (err: unknown) {
     const errorMessage = err instanceof Error ? err.message : String(err);
     console.error(
@@ -225,12 +229,7 @@ export const sendPasswordResetEmail = async (
       html,
     });
 
-    console.log(
-      `[EMAIL] ✓ Sent password reset email to ${email} (ID: ${
-        result.data?.id || "unknown"
-      })`
-    );
-    return true;
+    return reportSendResult(result, "password reset email", email);
   } catch (err: unknown) {
     const errorMessage = err instanceof Error ? err.message : String(err);
     console.error(

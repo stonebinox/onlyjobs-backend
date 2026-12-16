@@ -246,8 +246,11 @@ export const authenticateUser = asyncHandler(
 
       isNewUser = true;
       await enqueueCompleteRegistration(user, { ip: req.ip, ua: req.get("user-agent") });
-      // Send verification email to new user
-      await sendInitialVerificationEmail(user.email, verificationToken);
+      // Send verification email to new user. Signup still succeeds if this fails.
+      const emailSent = await sendInitialVerificationEmail(user.email, verificationToken);
+      if (!emailSent) {
+        console.error(`[SIGNUP] Initial verification email was not sent for user ${user.id}`);
+      }
     } else {
       // we check if the password is correct
       const isMatch = await bcrypt.compare(password, user.password);
@@ -1300,8 +1303,10 @@ export const requestEmailChange = asyncHandler(
       throw new Error("Email addresses with '+' are not allowed. Please use your primary email address.");
     }
 
-    // Check if another account already uses this email (active or pending)
+    // Check if another account already uses this email (active or pending).
+    // The user's own pendingEmail must not block a retry.
     const existingUser = await User.findOne({
+      _id: { $ne: userId },
       $or: [
         { email: normalizedNewEmail },
         { pendingEmail: normalizedNewEmail },
@@ -1318,20 +1323,44 @@ export const requestEmailChange = asyncHandler(
       throw new Error("User not found");
     }
 
-    const token = crypto.randomBytes(32).toString("hex");
-    const expires = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24h
+    if (user.email === normalizedNewEmail) {
+      res.status(400);
+      throw new Error("This is already your email address");
+    }
 
-    user.pendingEmail = normalizedNewEmail;
-    user.emailVerificationToken = token;
-    user.emailVerificationExpires = expires;
-
-    await user.save();
-
-    await sendEmailChangeVerificationEmail(
-      user.email,
-      normalizedNewEmail,
-      token
+    // Claim the new state first, only if the token and pending change are still what we read
+    // (null also matches an absent field). A failed send keeps the claim; a retry re-claims.
+    const claimed = await User.findOneAndUpdate(
+      {
+        _id: user._id,
+        emailVerificationToken: user.emailVerificationToken ?? null,
+        pendingEmail: user.pendingEmail ?? null,
+      },
+      {
+        $set: {
+          pendingEmail: normalizedNewEmail,
+          emailVerificationToken: crypto.randomBytes(32).toString("hex"),
+          emailVerificationExpires: new Date(Date.now() + 24 * 60 * 60 * 1000), // 24h
+        },
+      },
+      { new: true }
     );
+
+    if (!claimed) {
+      res.status(409);
+      throw new Error("Your verification details just changed. Please try again.");
+    }
+
+    const emailSent = await sendEmailChangeVerificationEmail(
+      claimed.email,
+      claimed.pendingEmail as string,
+      claimed.emailVerificationToken as string
+    );
+
+    if (!emailSent) {
+      res.status(500);
+      throw new Error("Failed to send the verification email. Please try again later.");
+    }
 
     res.status(200).json({
       message:
@@ -1363,38 +1392,59 @@ export const verifyEmailChange = asyncHandler(
       throw new Error("Invalid or expired verification link");
     }
 
-    // Ensure no other user took this email in the meantime
-    if (user.pendingEmail) {
-      const conflict = await User.findOne({
-        email: user.pendingEmail,
-        _id: { $ne: user._id },
-      });
-      if (conflict) {
-        // Clear pending fields to prevent reuse
-        user.pendingEmail = undefined;
-        user.emailVerificationToken = undefined;
-        user.emailVerificationExpires = undefined;
-        await user.save();
-        res.status(409);
-        throw new Error("Another account already uses this email");
-      }
-    }
-
-    // Apply email change
-    if (!user.pendingEmail) {
+    const pendingEmail = user.pendingEmail;
+    if (!pendingEmail) {
       res.status(400);
       throw new Error("No pending email change found");
     }
 
-    user.email = user.pendingEmail;
-    user.pendingEmail = undefined;
-    user.emailVerificationToken = undefined;
-    user.emailVerificationExpires = undefined;
-    user.isVerified = true;
-    await user.save();
+    const guard = { _id: user._id, emailVerificationToken: token, pendingEmail };
+    const clearPending = {
+      $unset: {
+        pendingEmail: 1 as const,
+        emailVerificationToken: 1 as const,
+        emailVerificationExpires: 1 as const,
+      },
+    };
+    const rejectTaken = async (): Promise<never> => {
+      // Clear pending fields to prevent reuse, unless a newer request has replaced them
+      await User.updateOne(guard, clearPending);
+      res.status(409);
+      throw new Error("Another account already uses this email");
+    };
+
+    // Ensure no other user took this email in the meantime
+    const conflict = await User.findOne({
+      email: pendingEmail,
+      _id: { $ne: user._id },
+    });
+    if (conflict) {
+      return rejectTaken();
+    }
+
+    // Apply only if the link and pending change are still what we read.
+    // The unique index on email catches an account that took it after the check above.
+    let updated: IUser | null;
+    try {
+      updated = await User.findOneAndUpdate(
+        { ...guard, emailVerificationExpires: { $gt: new Date() } },
+        { $set: { email: pendingEmail, isVerified: true }, ...clearPending },
+        { new: true }
+      );
+    } catch (error) {
+      if ((error as { code?: number }).code === 11000) {
+        return rejectTaken();
+      }
+      throw error;
+    }
+
+    if (!updated) {
+      res.status(400);
+      throw new Error("Invalid or expired verification link");
+    }
 
     // Send admin notification (non-blocking)
-    sendAdminUserVerifiedEmail(user.email, true).catch((err) => {
+    sendAdminUserVerifiedEmail(updated.email, true).catch((err) => {
       console.error("[EMAIL] Failed to send admin notification:", err);
     });
 
@@ -1411,7 +1461,7 @@ export const verifyEmailChange = asyncHandler(
 export const resendVerificationEmail = asyncHandler(
   async (req: Request, res: Response) => {
     const userId = req.user!.id;
-    const user = await User.findById(userId);
+    let user = await User.findById(userId);
 
     if (!user) {
       res.status(404);
@@ -1423,17 +1473,72 @@ export const resendVerificationEmail = asyncHandler(
       throw new Error("Email is already verified");
     }
 
-    // Generate verification token
-    const token = crypto.randomBytes(32).toString("hex");
-    const expires = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24h
+    const now = new Date();
+    const expires = new Date(now.getTime() + 24 * 60 * 60 * 1000); // 24h
+    const guard = { _id: user._id, isVerified: false };
 
-    // Clear pendingEmail since we're verifying the current email, not changing it
-    user.emailVerificationToken = token;
-    user.emailVerificationExpires = expires;
-    user.pendingEmail = undefined;
-    await user.save();
+    // Keep a live token, so links already delivered keep working
+    const reuse = (current: IUser) =>
+      current.emailVerificationToken
+        ? User.findOneAndUpdate(
+            {
+              ...guard,
+              emailVerificationToken: current.emailVerificationToken,
+              emailVerificationExpires: { $gt: now },
+              $or: [{ pendingEmail: { $exists: false } }, { pendingEmail: null }],
+            },
+            { $set: { emailVerificationExpires: expires } },
+            { new: true }
+          )
+        : null;
+    // New token only when there is none, it has expired, or an email change is pending
+    const rotate = () =>
+      User.findOneAndUpdate(
+        {
+          ...guard,
+          $or: [
+            { emailVerificationToken: { $exists: false } },
+            { emailVerificationToken: null },
+            { emailVerificationToken: "" },
+            { emailVerificationExpires: { $lte: now } },
+            { emailVerificationExpires: null },
+            { emailVerificationExpires: { $exists: false } },
+            { pendingEmail: { $exists: true, $ne: null } },
+          ],
+        },
+        {
+          $set: {
+            emailVerificationToken: crypto.randomBytes(32).toString("hex"),
+            emailVerificationExpires: expires,
+          },
+          $unset: { pendingEmail: 1 },
+        },
+        { new: true }
+      );
 
-    const emailSent = await sendInitialVerificationEmail(user.email, token);
+    let claimed = (await reuse(user)) ?? (await rotate());
+
+    if (!claimed) {
+      // Another request changed the state between our read and our writes: classify once more
+      user = await User.findById(userId);
+      if (user?.isVerified) {
+        res.status(400);
+        throw new Error("Email is already verified");
+      }
+      claimed = user ? ((await reuse(user)) ?? (await rotate())) : null;
+    }
+
+    if (!claimed) {
+      res.status(409);
+      throw new Error("Your verification details just changed. Please try again.");
+    }
+
+    // Only ever email the token the claim returned. No rollback if the send fails:
+    // the stored token stays, and the next resend re-sends it.
+    const emailSent = await sendInitialVerificationEmail(
+      claimed.email,
+      claimed.emailVerificationToken as string
+    );
 
     if (!emailSent) {
       res.status(500);
@@ -1458,27 +1563,29 @@ export const verifyInitialEmail = asyncHandler(
       throw new Error("Verification token is required");
     }
 
-    // Find user by token - for initial verification, pendingEmail should be null/undefined
-    // (email changes will have pendingEmail set and use the email-change/verify endpoint)
-    const user = await User.findOne({
-      emailVerificationToken: token,
-      emailVerificationExpires: { $gt: new Date() },
-      $or: [
-        { pendingEmail: { $exists: false } },
-        { pendingEmail: null },
-      ],
-    });
+    // Match and consume the token in one write - for initial verification, pendingEmail should
+    // be null/undefined (email changes have pendingEmail set and use email-change/verify)
+    const user = await User.findOneAndUpdate(
+      {
+        emailVerificationToken: token,
+        emailVerificationExpires: { $gt: new Date() },
+        $or: [
+          { pendingEmail: { $exists: false } },
+          { pendingEmail: null },
+        ],
+      },
+      {
+        $set: { isVerified: true },
+        $unset: { emailVerificationToken: 1, emailVerificationExpires: 1 },
+      },
+      { new: true }
+    );
 
     if (!user) {
       res.status(400);
       throw new Error("Invalid or expired verification link");
     }
 
-    // Mark email as verified
-    user.isVerified = true;
-    user.emailVerificationToken = undefined;
-    user.emailVerificationExpires = undefined;
-    await user.save();
     captureLifecycleEvent(user, "email_verified");
 
     // Send admin notification (non-blocking)

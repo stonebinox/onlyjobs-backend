@@ -1,5 +1,5 @@
 import express from "express";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import {
   authenticateUser,
   getUserName,
@@ -56,6 +56,21 @@ const sensitiveActionLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+const resendVerificationLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 3,
+  // A failed send or a conflict must not use up the user's retries
+  skipFailedRequests: true,
+  // Runs after protect, so requests are counted per user
+  keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? ""),
+  message: {
+    message:
+      "You've requested a few verification emails already. Please check your inbox and spam folder, then try again in 10 minutes.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // Public routes
 router.post("/auth", authLimiter, authenticateUser);
 router.post("/forgot-password", requestPasswordReset);
@@ -83,7 +98,7 @@ router.post("/create-answer", protect, createAnswer);
 router.get("/match-qna/:matchRecordId", protect, getMatchQnAHistory);
 router.post("/email-change/request", sensitiveActionLimiter, protect, requestEmailChange);
 router.post("/email-change/verify", verifyEmailChange);
-router.post("/resend-verification", protect, resendVerificationEmail);
+router.post("/resend-verification", protect, resendVerificationLimiter, resendVerificationEmail);
 router.post("/verify-email", verifyInitialEmail);
 router.put("/password", protect, updatePassword);
 router.put("/update-mini-score", protect, updateMinMatchScore);
